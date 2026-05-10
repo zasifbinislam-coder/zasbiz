@@ -120,6 +120,7 @@ class ZasbizApp(ctk.CTk):
         self._last_user_text: str | None = None
         self._last_reply_at: float = 0.0  # for --continue follow-up window
         self._stream_buffer: list[str] = []  # accumulated chunks for current stream
+        self._streaming_tts = None  # zasbiz.voice.streaming_tts.StreamingTts | None
 
         self._build_ui()
         self._build_chat_tags()
@@ -311,6 +312,15 @@ class ZasbizApp(ctk.CTk):
     def _begin_streaming_reply(self) -> None:
         self._stream_buffer = []
         self._append_role("Zasbiz", "zasbiz")
+        # Spin up sentence-streaming TTS so audio starts before the full reply finishes
+        self._streaming_tts = None
+        if self._tts_enabled.get():
+            try:
+                from zasbiz.voice.streaming_tts import StreamingTts
+
+                self._streaming_tts = StreamingTts()
+            except Exception as e:  # noqa: BLE001
+                log.warning("streaming TTS unavailable: %s", e)
 
     def _append_streaming_chunk(self, delta: str) -> None:
         self._stream_buffer.append(delta)
@@ -318,25 +328,38 @@ class ZasbizApp(ctk.CTk):
         self.chat.insert("end", delta)
         self.chat.see("end")
         self.chat.configure(state="disabled")
+        # Feed the same chunk to TTS — it'll buffer until a full sentence is ready
+        if self._streaming_tts is not None:
+            try:
+                self._streaming_tts.feed(delta)
+            except Exception as e:  # noqa: BLE001
+                log.warning("streaming TTS feed failed: %s", e)
 
     def _end_streaming_reply(self, full: str) -> None:
-        # close the message with a trailing newline, then handle TTS / errors
+        # close the message with a trailing newline, then handle errors / finalize TTS
         self.chat.configure(state="normal")
         self.chat.insert("end", "\n")
         self.chat.configure(state="disabled")
 
         clean = full.strip()
         if clean.startswith("[error]") or clean.startswith("Claude Code exited"):
-            # Error case — redo as error-tagged note (the streamed text already shows raw error)
             log.warning("stream ended in error: %s", clean[:200])
-        elif clean and clean != "[cancelled]":
-            if self._tts_enabled.get():
-                speakable = self._strip_markdown(clean)
-                threading.Thread(target=self._speak, args=(speakable,), daemon=True).start()
+            if self._streaming_tts is not None:
+                self._streaming_tts.cancel()
         elif clean == "[cancelled]":
             self._append_role("system", "muted")
             self._append_plain("(stopped)\n")
+            if self._streaming_tts is not None:
+                self._streaming_tts.cancel()
+        else:
+            # Normal completion — let the streaming TTS drain its remaining buffer
+            if self._streaming_tts is not None:
+                try:
+                    self._streaming_tts.end()
+                except Exception as e:  # noqa: BLE001
+                    log.warning("streaming TTS end failed: %s", e)
 
+        self._streaming_tts = None
         self._stream_handle = None
         self._last_reply_at = time.time()
         self._hide_stop_button()
@@ -375,6 +398,12 @@ class ZasbizApp(ctk.CTk):
         if h is not None:
             log.info("user clicked Stop — cancelling stream")
             h.cancel()
+        # Also halt any in-flight or queued audio
+        if self._streaming_tts is not None:
+            try:
+                self._streaming_tts.cancel()
+            except Exception:  # noqa: BLE001
+                pass
         self._hide_stop_button()
         # _end_streaming_reply runs on its own when the subprocess exits.
 
