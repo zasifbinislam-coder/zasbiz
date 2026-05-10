@@ -1,0 +1,26 @@
+ZASBIZ — PERSONAL USE LICENSE
+
+Copyright (c) 2026 Sir.
+
+This software (Zasbiz) is released for personal, non-commercial use by Sir
+and anyone Sir explicitly chooses to share it with.
+
+Permission is hereby granted to install, run, modify, and personalize this
+software on your own machines for personal use, including on a Raspberry Pi
+or other personal device.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY ARISING FROM THE USE OF THE SOFTWARE.
+
+Zasbiz uses several third-party Python libraries (Anthropic SDK, MCP, vosk,
+edge-tts, openWakeWord, ChromaDB, customtkinter, APScheduler, watchdog,
+psutil, sounddevice, soundfile, Pillow, others) — each retains its own
+license. See the individual packages.
+
+Zasbiz orchestrates Anthropic's Claude (via the Claude Code CLI) for
+language understanding. Use of Claude is governed by Anthropic's terms.
+
+By clicking "Next" you confirm you have read and accepted the above.

@@ -1,0 +1,19 @@
+[Unit]
+Description=Zasbiz autonomy daemon (scheduler + watchers + notifications)
+Documentation=file://%h/zasbiz/README.md
+After=graphical-session.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@WORKDIR@
+ExecStart=@VENV_PYTHON@ -m zasbiz.autonomy --no-toast
+Environment=PYTHONUNBUFFERED=1
+Environment=ANTHROPIC_API_KEY=daemon-no-key-needed
+Restart=on-failure
+RestartSec=15
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

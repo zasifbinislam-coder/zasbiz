@@ -1,0 +1,24 @@
+anthropic>=0.40.0
+python-dotenv>=1.0.1
+rich>=13.7.1
+psutil>=6.0.0
+httpx>=0.27.0
+apscheduler>=3.10.4
+watchdog>=4.0.0
+winotify>=1.1.0; platform_system == "Windows"
+mcp>=1.0.0
+
+# Phase 3b — voice
+sounddevice>=0.4.6
+soundfile>=0.12.1
+numpy>=1.26.0
+vosk>=0.3.45  # STT — stable on Windows, ~40MB English model
+openwakeword>=0.6.0
+onnxruntime==1.20.1  # pinned: 1.26 has DLL init failure on Windows
+edge-tts>=6.1.0
+pyttsx3>=2.90; platform_system == "Windows"
+keyboard>=0.13.5  # global push-to-talk hotkey capture
+SpeechRecognition>=3.10.0  # Bengali / multilingual STT via free Google Web Speech
+Pillow>=10.0.0  # screen capture for see_my_screen vision tool
+chromadb>=1.5.0  # semantic recall via local ONNX embeddings
+customtkinter>=5.2.0  # desktop UI
