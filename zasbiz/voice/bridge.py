@@ -68,7 +68,9 @@ def ask_claude(prompt: str, *, continue_last: bool = False, timeout_s: int = 120
     # so Claude Code would otherwise decline every MCP/built-in tool call.
     # Safety floor stays in place: zasbiz MCP tools still apply hard-deny
     # patterns + workspace jail + allow-list internally.
-    args = [claude, "-p", "--permission-mode", "bypassPermissions", *_model_args(), prompt]
+    # Prompt goes via stdin (not argv) — avoids Windows ~32K argv limit and the
+    # "long prompt" warning Claude Code emits when the argv prompt is large.
+    args = [claude, "-p", "--permission-mode", "bypassPermissions", *_model_args()]
     if continue_last:
         args.insert(1, "--continue")
 
@@ -88,7 +90,7 @@ def ask_claude(prompt: str, *, continue_last: bool = False, timeout_s: int = 120
     try:
         result = subprocess.run(
             args,
-            stdin=subprocess.DEVNULL,  # critical when launched from pythonw — claude waits for stdin otherwise
+            input=prompt,  # pipe via stdin instead of argv
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -209,8 +211,8 @@ def ask_claude_stream(
         "--include-partial-messages",
         "--verbose",
         *_model_args(),
-        prompt,
     ]
+    # prompt goes via stdin to avoid argv length limits / long-prompt warnings
     if continue_last:
         args.insert(1, "--continue")
 
@@ -225,7 +227,7 @@ def ask_claude_stream(
     try:
         proc = subprocess.Popen(
             args,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -237,6 +239,14 @@ def ask_claude_stream(
         )
     except FileNotFoundError as e:
         return f"Couldn't reach Claude Code: {e}"
+
+    # Write prompt to stdin and close it so claude knows the input is complete.
+    try:
+        if proc.stdin is not None:
+            proc.stdin.write(prompt)
+            proc.stdin.close()
+    except (BrokenPipeError, OSError) as e:
+        log.warning("could not write prompt to claude stdin: %s", e)
 
     handle = StreamHandle(proc)
     if handle_sink is not None:
