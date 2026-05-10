@@ -122,6 +122,12 @@ class ZasbizApp(ctk.CTk):
         self._stream_buffer: list[str] = []  # accumulated chunks for current stream
         self._streaming_tts = None  # zasbiz.voice.streaming_tts.StreamingTts | None
 
+        # Gemini-style conversation mode: after Zasbiz speaks, auto-listen again
+        # until the user stays silent for `_max_silent_turns` consecutive listens.
+        self._in_conversation = False
+        self._silent_streak = 0
+        self._max_silent_turns = 2  # ~16-24s of silence before exit
+
         self._build_ui()
         self._build_chat_tags()
         self._setup_tray()
@@ -359,11 +365,38 @@ class ZasbizApp(ctk.CTk):
                 except Exception as e:  # noqa: BLE001
                     log.warning("streaming TTS end failed: %s", e)
 
+        # If we were streaming TTS, hold its reference so we can wait for it to drain
+        finished_tts = self._streaming_tts
         self._streaming_tts = None
         self._stream_handle = None
         self._last_reply_at = time.time()
         self._hide_stop_button()
         self._set_busy(False, "ready")
+
+        # Conversation mode: after Zasbiz finishes speaking, re-open the mic.
+        # We must wait for audio playback to fully drain — otherwise the mic
+        # captures Zasbiz's own voice as the user's next input.
+        if (
+            self._in_conversation
+            and not clean.startswith("[error]")
+            and not clean.startswith("Claude Code exited")
+            and clean != "[cancelled]"
+        ):
+            self._wait_for_tts_then_listen(finished_tts)
+        else:
+            # Exit conversation on errors / cancellations / Claude failure
+            if self._in_conversation:
+                self._exit_conversation()
+
+    def _wait_for_tts_then_listen(self, tts) -> None:
+        """Poll until streaming TTS is fully finished, then re-open the mic."""
+        if tts is not None and not tts.is_finished:
+            self.after(250, lambda: self._wait_for_tts_then_listen(tts))
+            return
+        if not self._in_conversation:
+            return
+        # Small grace so the audio device fully releases before we re-record
+        self.after(400, self._start_listen_cycle)
 
     def _dispatch_text_stream(self, text: str) -> None:
         from zasbiz.voice.bridge import ask_claude_stream
@@ -398,14 +431,15 @@ class ZasbizApp(ctk.CTk):
         if h is not None:
             log.info("user clicked Stop — cancelling stream")
             h.cancel()
-        # Also halt any in-flight or queued audio
         if self._streaming_tts is not None:
             try:
                 self._streaming_tts.cancel()
             except Exception:  # noqa: BLE001
                 pass
+        # Stop also exits conversation mode — Sir explicitly asked to halt
+        if self._in_conversation:
+            self._exit_conversation("(conversation ended)")
         self._hide_stop_button()
-        # _end_streaming_reply runs on its own when the subprocess exits.
 
     def _show_stop_button(self) -> None:
         self.send_button.grid_remove()
@@ -441,13 +475,39 @@ class ZasbizApp(ctk.CTk):
 
     # ---------- voice ----------
     def _on_mic_click(self) -> None:
+        # If we're already in conversation mode, mic-click acts as Stop
+        if self._in_conversation and self._recording:
+            self._exit_conversation("(conversation ended by you)")
+            self._set_busy(False, "ready")
+            return
         if self._busy or self._recording:
+            return
+        # Entering Gemini-style conversation: first listen is just like before,
+        # but after Zasbiz finishes speaking we'll auto-listen again.
+        self._in_conversation = True
+        self._silent_streak = 0
+        self._start_listen_cycle()
+
+    def _start_listen_cycle(self) -> None:
+        """Open the mic and listen for one user utterance."""
+        if self._recording:
             return
         self._recording = True
         self._mic_pulse_phase = 0
         self._animate_mic()
-        self._set_busy(True, "listening…")
+        status = "listening… (conversation)" if self._in_conversation else "listening…"
+        self._set_busy(True, status)
         threading.Thread(target=self._voice_cycle, daemon=True).start()
+
+    def _exit_conversation(self, reason: str | None = None) -> None:
+        was_in = self._in_conversation
+        self._in_conversation = False
+        self._silent_streak = 0
+        self._recording = False
+        self.mic_button.configure(fg_color="#1e293b", hover_color="#334155", text="🎤")
+        if was_in and reason:
+            self._append_role("system", "muted")
+            self._append_plain(reason + "\n")
 
     def _animate_mic(self) -> None:
         """Pulse the mic button cyan↔red while recording."""
@@ -488,10 +548,27 @@ class ZasbizApp(ctk.CTk):
     def _on_voice_text(self, text: str) -> None:
         self._recording = False
         if not text:
+            # No speech captured. In conversation mode, give one more chance.
+            if self._in_conversation:
+                self._silent_streak += 1
+                if self._silent_streak < self._max_silent_turns:
+                    self._append_role("system", "muted")
+                    self._append_plain(
+                        f"(silence — listening again, {self._max_silent_turns - self._silent_streak} more chance)\n"
+                    )
+                    self.after(400, self._start_listen_cycle)
+                    return
+                # Two silent cycles in a row → end conversation
+                self._exit_conversation("(conversation ended — say something to start again)")
+                self._set_busy(False, "ready")
+                return
             self._set_busy(False, "ready")
             self._append_role("system", "muted")
             self._append_plain("(didn't catch anything)\n")
             return
+
+        # Got speech — reset silence counter, dispatch
+        self._silent_streak = 0
         self._last_user_text = text
         self._append_role(USER_NAME, "user")
         self._append_plain(text + "\n")

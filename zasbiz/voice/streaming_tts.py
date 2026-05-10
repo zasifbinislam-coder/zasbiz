@@ -97,6 +97,16 @@ class StreamingTts:
         except Exception:  # noqa: BLE001
             pass
 
+    @property
+    def is_finished(self) -> bool:
+        """True once the worker has drained all queued sentences and exited.
+
+        Useful for callers (e.g. conversation mode) that need to wait for audio
+        to fully stop before re-opening the microphone — otherwise the mic
+        captures Zasbiz's own voice and feeds it back as the user's input.
+        """
+        return not self._thread.is_alive()
+
     # ---------- internals ----------
     def _extract_locked(self) -> None:
         """Pull complete sentences out of self._buf and push to queue.
