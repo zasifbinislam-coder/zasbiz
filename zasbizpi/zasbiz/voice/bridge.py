@@ -62,14 +62,29 @@ def ask_claude(prompt: str, *, continue_last: bool = False, timeout_s: int = 120
         args.insert(1, "--continue")
 
     log.info("claude -p (continue=%s) chars=%d", continue_last, len(prompt))
+
+    # On Windows, when invoked from pythonw (no console), some claude config paths
+    # need an explicit hidden window so the subprocess doesn't fail trying to allocate one.
+    creationflags = 0
+    if os.name == "nt":
+        creationflags = 0x08000000  # CREATE_NO_WINDOW
+
+    # Strip ANTHROPIC_API_KEY so claude falls back to Max-plan OAuth.
+    # The MCP/UI/voice processes set a stub API key for their own config validation;
+    # if claude.exe inherits that stub it tries to use it as a real API key and fails.
+    sub_env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+
     try:
         result = subprocess.run(
             args,
+            stdin=subprocess.DEVNULL,  # critical when launched from pythonw — claude waits for stdin otherwise
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=timeout_s,
+            creationflags=creationflags,
+            env=sub_env,
         )
     except subprocess.TimeoutExpired:
         return "Apologies — that took longer than I had patience for. Try again?"
@@ -77,9 +92,27 @@ def ask_claude(prompt: str, *, continue_last: bool = False, timeout_s: int = 120
         return f"Couldn't reach Claude Code: {e}"
 
     if result.returncode != 0:
-        log.warning("claude -p exit=%d stderr=%s", result.returncode, result.stderr[-500:])
-        if result.stderr:
-            return f"Claude Code returned an error: {result.stderr.strip()[:300]}"
-        return "Claude Code returned an empty error. Try again?"
+        # Claude in -p mode sometimes prints errors to stdout (auth/quota/permission
+        # issues especially); include both streams + the exit code so we can diagnose.
+        stderr_tail = (result.stderr or "").strip()[-600:]
+        stdout_tail = (result.stdout or "").strip()[-600:]
+        log.warning(
+            "claude -p exit=%d | stdout=%s | stderr=%s",
+            result.returncode,
+            stdout_tail,
+            stderr_tail,
+        )
+        parts: list[str] = [f"Claude Code exited with code {result.returncode}."]
+        if stderr_tail:
+            parts.append(f"stderr: {stderr_tail}")
+        if stdout_tail:
+            parts.append(f"stdout: {stdout_tail}")
+        if not stderr_tail and not stdout_tail:
+            parts.append(
+                "No output captured. Likely causes: not logged in (run 'claude' once "
+                "to OAuth), Max plan rate window hit, Claude Code update needed, "
+                "or pythonw subprocess can't reach claude.exe."
+            )
+        return " | ".join(parts)
 
     return result.stdout.strip()

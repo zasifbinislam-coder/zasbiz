@@ -1,36 +1,38 @@
 """Zasbiz desktop chat window.
 
-Reuses the entire existing stack:
-  - voice.bridge.ask_claude           — text -> Claude Code (Max plan, free)
-  - voice.audio.record_until_silence  — mic capture
-  - voice.stt.transcribe              — Vosk (en) / Google (bn)
-  - voice.tts.speak                   — edge-tts (Bengali / English)
-  - scheduler / memory                — read-only status + delegate writes
+Reuses the existing Zasbiz stack (voice bridge, voice/audio/STT/TTS, scheduler,
+memory) and wraps it in a CustomTkinter chat surface.
 
-All Claude calls happen on background threads so the UI stays responsive.
+Polish in this build:
+  - Custom Zasbiz .ico for window + taskbar
+  - Markdown-aware chat rendering (bold, italic, code, lists, headings)
+  - System tray with right-click menu, minimize-to-tray (close button hides
+    the window instead of quitting)
+  - Animated mic button while recording (pulse cycle)
+  - Per-thread ANTHROPIC_API_KEY stripping when subprocess-spawning claude
+    (handled by voice.bridge already)
 """
 from __future__ import annotations
 
 import logging
 import os
-import queue
+import sys
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
 
 import customtkinter as ctk
 
-# Ensure imports work when launched standalone via pythonw -m zasbiz.ui
+# Ensure imports work when launched via pythonw -m zasbiz.ui from anywhere
 _HERE = Path(__file__).resolve().parent.parent.parent
-import sys
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-# The UI never makes API calls; Claude Code subprocess does. Stub so config validates.
+# UI never makes API calls — Claude Code subprocess does. Stub for config validate.
 os.environ.setdefault("ANTHROPIC_API_KEY", "ui-no-key-needed")
 
 from zasbiz.config import CONFIG  # noqa: E402
+from zasbiz.ui.markdown_render import render as md_render  # noqa: E402
 
 log_dir = CONFIG.project_root / "logs"
 log_dir.mkdir(parents=True, exist_ok=True)
@@ -46,6 +48,7 @@ ctk.set_default_color_theme("blue")
 
 USER_NAME = os.environ.get("ZASBIZ_USER_NAME", "Sir")
 LANG = os.environ.get("ZASBIZ_LANG", "en").lower()
+ICON_PATH = Path(__file__).resolve().parent / "zasbiz.ico"
 
 
 class ZasbizApp(ctk.CTk):
@@ -55,13 +58,51 @@ class ZasbizApp(ctk.CTk):
         self.geometry("980x720")
         self.minsize(640, 480)
 
+        # Window icon
+        if ICON_PATH.exists():
+            try:
+                self.iconbitmap(default=str(ICON_PATH))
+            except Exception as e:  # noqa: BLE001
+                log.warning("could not set iconbitmap: %s", e)
+
         self._busy = False
         self._recording = False
+        self._mic_pulse_phase = 0
         self._language = LANG
         self._tts_enabled = ctk.BooleanVar(value=True)
+        self._tray_icon = None
+        self._tray_thread: threading.Thread | None = None
 
         self._build_ui()
+        self._build_chat_tags()
+        self._setup_tray()
+
+        # Hide-on-close instead of quit (stays alive in tray)
+        self.protocol("WM_DELETE_WINDOW", self._on_window_close)
+        self.bind("<Unmap>", self._on_minimize)
+
         self.after(800, self._poll_status)
+
+    # ---------- chat tag styling ----------
+    def _build_chat_tags(self) -> None:
+        c = self.chat
+        c.tag_config("user", foreground="#7dd3fc", spacing1=6, spacing3=2)
+        c.tag_config("zasbiz", foreground="#fbbf24", spacing1=6, spacing3=2)
+        c.tag_config("system", foreground="#64748b", spacing1=4)
+        c.tag_config("error", foreground="#f87171", spacing1=4)
+        c.tag_config("muted", foreground="#475569")
+
+        # Markdown tags
+        c.tag_config("bold", foreground="#f1f5f9")  # CTkTextbox underlying tk Text doesn't support font-weight per-tag easily; bright color stands in
+        c.tag_config("italic", foreground="#cbd5e1")
+        c.tag_config("code_inline", foreground="#bef264", background="#1e293b")
+        c.tag_config("code_block", foreground="#bef264", background="#0b1220",
+                     lmargin1=20, lmargin2=20, spacing1=4, spacing3=4)
+        c.tag_config("code_block_label", foreground="#94a3b8")
+        c.tag_config("h1", foreground="#7dd3fc", spacing1=10, spacing3=4)
+        c.tag_config("h2", foreground="#7dd3fc", spacing1=8, spacing3=2)
+        c.tag_config("h3", foreground="#7dd3fc", spacing1=6, spacing3=2)
+        c.tag_config("bullet", foreground="#cbd5e1")
 
     # ---------- UI scaffolding ----------
     def _build_ui(self) -> None:
@@ -112,12 +153,6 @@ class ZasbizApp(ctk.CTk):
         )
         self.chat.grid(row=1, column=0, sticky="nsew", padx=0, pady=0)
         self.chat.configure(state="disabled")
-        # custom tags
-        self.chat.tag_config("user", foreground="#7dd3fc")
-        self.chat.tag_config("zasbiz", foreground="#fbbf24")
-        self.chat.tag_config("system", foreground="#64748b")
-        self.chat.tag_config("error", foreground="#f87171")
-        self.chat.tag_config("muted", foreground="#475569")
 
         # ----- bottom: input + send + mic -----
         bottom = ctk.CTkFrame(self, height=80, corner_radius=0, fg_color=("#111827", "#0d1117"))
@@ -129,7 +164,7 @@ class ZasbizApp(ctk.CTk):
         )
         self.input_box.grid(row=0, column=0, padx=(16, 6), pady=12, sticky="ew")
         self.input_box.bind("<Return>", self._on_return_key)
-        self.input_box.bind("<Shift-Return>", lambda e: None)  # allow newline
+        self.input_box.bind("<Shift-Return>", lambda e: None)
 
         self.mic_button = ctk.CTkButton(
             bottom, text="🎤", width=58, height=58,
@@ -145,32 +180,41 @@ class ZasbizApp(ctk.CTk):
         )
         self.send_button.grid(row=0, column=2, padx=(0, 16), pady=12)
 
-        # greeting
-        self._append("Zasbiz", self._greeting(), tag="zasbiz")
-        self._append(
-            "system",
-            "Tip: type below and press Enter, or click the mic for voice. Shift-Enter for newline.",
-            tag="muted",
+        # Greeting
+        self._append_role("Zasbiz", "zasbiz")
+        self._append_markdown(self._greeting())
+        self._append_role("system", "muted")
+        self._append_plain(
+            "Tip: type below and Enter, or click 🎤 for voice. "
+            "Close button minimizes to tray — right-click tray icon to quit.\n"
         )
 
     # ---------- helpers ----------
     def _greeting(self) -> str:
         if self._language == "bn":
-            return f"Salam {USER_NAME}, ami Zasbiz. Ki sahajjo korte pari?"
+            return f"Salam {USER_NAME}, ami Zasbiz. **Ki sahajjo korte pari?**"
         return f"Online, {USER_NAME}. How may I assist?"
 
-    def _append(self, who: str, text: str, *, tag: str = "system") -> None:
+    def _append_role(self, who: str, tag: str) -> None:
         ts = datetime.now().strftime("%H:%M")
         self.chat.configure(state="normal")
-        if tag == "user":
-            self.chat.insert("end", f"\n[{ts}] {USER_NAME}\n", "user")
-        elif tag == "zasbiz":
-            self.chat.insert("end", f"\n[{ts}] Zasbiz\n", "zasbiz")
-        elif tag == "error":
-            self.chat.insert("end", f"\n[{ts}] error\n", "error")
-        else:
-            self.chat.insert("end", f"\n[{ts}] {who}\n", "muted")
-        self.chat.insert("end", f"{text}\n")
+        self.chat.insert("end", f"\n[{ts}] {who}\n", tag)
+        self.chat.configure(state="disabled")
+
+    def _append_plain(self, text: str) -> None:
+        self.chat.configure(state="normal")
+        self.chat.insert("end", text)
+        self.chat.see("end")
+        self.chat.configure(state="disabled")
+
+    def _append_markdown(self, md: str) -> None:
+        self.chat.configure(state="normal")
+        for segment, tag in md_render(md):
+            if tag is None:
+                self.chat.insert("end", segment)
+            else:
+                self.chat.insert("end", segment, tag)
+        self.chat.insert("end", "\n")
         self.chat.see("end")
         self.chat.configure(state="disabled")
 
@@ -194,7 +238,8 @@ class ZasbizApp(ctk.CTk):
         if not text:
             return
         self.input_box.delete("1.0", "end")
-        self._append(USER_NAME, text, tag="user")
+        self._append_role(USER_NAME, "user")
+        self._append_plain(text + "\n")
         self._set_busy(True, "thinking…")
         threading.Thread(target=self._dispatch_text, args=(text,), daemon=True).start()
 
@@ -211,12 +256,32 @@ class ZasbizApp(ctk.CTk):
 
     def _on_reply(self, reply: str) -> None:
         if reply.startswith("[error]"):
-            self._append("error", reply[7:].strip(), tag="error")
+            self._append_role("error", "error")
+            self._append_plain(reply[7:].strip() + "\n")
         else:
-            self._append("Zasbiz", reply, tag="zasbiz")
+            self._append_role("Zasbiz", "zasbiz")
+            self._append_markdown(reply)
             if self._tts_enabled.get():
-                threading.Thread(target=self._speak, args=(reply,), daemon=True).start()
+                # Strip markdown for TTS so Claude doesn't say "asterisk asterisk bold"
+                speakable = self._strip_markdown(reply)
+                threading.Thread(target=self._speak, args=(speakable,), daemon=True).start()
         self._set_busy(False, "ready")
+
+    @staticmethod
+    def _strip_markdown(md: str) -> str:
+        import re
+
+        # remove fences entirely (code blocks aren't speakable)
+        md = re.sub(r"```.*?```", " (code block) ", md, flags=re.DOTALL)
+        # remove inline code backticks
+        md = re.sub(r"`([^`]+)`", r"\1", md)
+        # bold/italic markers
+        md = re.sub(r"\*\*(.+?)\*\*", r"\1", md)
+        md = re.sub(r"\*(.+?)\*", r"\1", md)
+        md = re.sub(r"(?<!\w)_(.+?)_(?!\w)", r"\1", md)
+        # heading markers
+        md = re.sub(r"^#{1,3}\s+", "", md, flags=re.MULTILINE)
+        return md.strip()
 
     def _speak(self, reply: str) -> None:
         try:
@@ -231,9 +296,24 @@ class ZasbizApp(ctk.CTk):
         if self._busy or self._recording:
             return
         self._recording = True
-        self.mic_button.configure(fg_color="#dc2626", hover_color="#ef4444", text="⏺")
+        self._mic_pulse_phase = 0
+        self._animate_mic()
         self._set_busy(True, "listening…")
         threading.Thread(target=self._voice_cycle, daemon=True).start()
+
+    def _animate_mic(self) -> None:
+        """Pulse the mic button cyan↔red while recording."""
+        if not self._recording:
+            self.mic_button.configure(fg_color="#1e293b", hover_color="#334155", text="🎤")
+            return
+        # 3-frame pulse: red, dark red, bright red, repeating
+        colors = ["#dc2626", "#7f1d1d", "#ef4444"]
+        symbols = ["⏺", "⏺", "⏺"]
+        c = colors[self._mic_pulse_phase % len(colors)]
+        s = symbols[self._mic_pulse_phase % len(symbols)]
+        self.mic_button.configure(fg_color=c, hover_color="#ef4444", text=s)
+        self._mic_pulse_phase += 1
+        self.after(280, self._animate_mic)
 
     def _voice_cycle(self) -> None:
         try:
@@ -252,19 +332,20 @@ class ZasbizApp(ctk.CTk):
         self.after(0, lambda: self._on_voice_text(text))
 
     def _on_voice_failed(self, err: str) -> None:
-        self.mic_button.configure(fg_color="#1e293b", hover_color="#334155", text="🎤")
         self._recording = False
         self._set_busy(False, "ready")
-        self._append("error", f"voice capture failed: {err}", tag="error")
+        self._append_role("error", "error")
+        self._append_plain(f"voice capture failed: {err}\n")
 
     def _on_voice_text(self, text: str) -> None:
-        self.mic_button.configure(fg_color="#1e293b", hover_color="#334155", text="🎤")
         self._recording = False
         if not text:
             self._set_busy(False, "ready")
-            self._append("system", "(didn't catch anything)", tag="muted")
+            self._append_role("system", "muted")
+            self._append_plain("(didn't catch anything)\n")
             return
-        self._append(USER_NAME, text, tag="user")
+        self._append_role(USER_NAME, "user")
+        self._append_plain(text + "\n")
         self.status_label.configure(text="thinking…")
         threading.Thread(target=self._dispatch_text, args=(text,), daemon=True).start()
 
@@ -272,16 +353,89 @@ class ZasbizApp(ctk.CTk):
     def _on_lang_change(self, value: str) -> None:
         self._language = value
         os.environ["ZASBIZ_LANG"] = value
-        # Reload stt + tts modules so their cached LANG variables refresh
         import importlib
+
         try:
             import zasbiz.voice.stt as stt_mod
             import zasbiz.voice.tts as tts_mod
+
             importlib.reload(stt_mod)
             importlib.reload(tts_mod)
         except Exception as e:  # noqa: BLE001
             log.warning("could not reload voice modules: %s", e)
-        self._append("system", f"language set to: {value}", tag="muted")
+        self._append_role("system", "muted")
+        self._append_plain(f"language set to: {value}\n")
+
+    # ---------- system tray ----------
+    def _setup_tray(self) -> None:
+        try:
+            import pystray
+            from PIL import Image
+        except ImportError as e:
+            log.warning("pystray unavailable, no system tray: %s", e)
+            return
+
+        if not ICON_PATH.exists():
+            log.warning("zasbiz.ico missing, no tray icon")
+            return
+
+        try:
+            tray_image = Image.open(str(ICON_PATH))
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not load tray icon: %s", e)
+            return
+
+        menu = pystray.Menu(
+            pystray.MenuItem("Open Zasbiz", self._tray_show, default=True),
+            pystray.MenuItem("Hide", self._tray_hide),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit", self._tray_quit),
+        )
+        self._tray_icon = pystray.Icon(
+            "zasbiz",
+            tray_image,
+            f"Zasbiz — {USER_NAME}'s AI",
+            menu,
+        )
+        self._tray_thread = threading.Thread(target=self._tray_icon.run, daemon=True)
+        self._tray_thread.start()
+        log.info("system tray icon started")
+
+    def _tray_show(self, _icon=None, _item=None) -> None:
+        self.after(0, self._show_window)
+
+    def _tray_hide(self, _icon=None, _item=None) -> None:
+        self.after(0, self.withdraw)
+
+    def _tray_quit(self, _icon=None, _item=None) -> None:
+        log.info("quitting via tray menu")
+        if self._tray_icon is not None:
+            try:
+                self._tray_icon.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        self.after(0, self._real_quit)
+
+    def _show_window(self) -> None:
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def _on_window_close(self) -> None:
+        # Hide instead of quit so tray icon stays
+        log.info("window close pressed — minimizing to tray")
+        self.withdraw()
+
+    def _on_minimize(self, _event=None) -> None:
+        # Optional: also hide on system minimize. Disabled — feels too aggressive.
+        pass
+
+    def _real_quit(self) -> None:
+        try:
+            self.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+        os._exit(0)
 
     # ---------- daemon status polling ----------
     def _poll_status(self) -> None:
@@ -298,6 +452,7 @@ class ZasbizApp(ctk.CTk):
                 color = "#facc15"
             else:
                 import psutil
+
                 try:
                     p = psutil.Process(owner_pid)
                     if p.is_running():
@@ -323,10 +478,14 @@ class ZasbizApp(ctk.CTk):
 def main() -> int:
     app = ZasbizApp()
     if "--check" in sys.argv:
-        # smoke mode: render once, exit cleanly
         app.update_idletasks()
         app.update()
         log.info("UI smoke check OK")
+        if app._tray_icon is not None:
+            try:
+                app._tray_icon.stop()
+            except Exception:  # noqa: BLE001
+                pass
         app.destroy()
         return 0
     app.mainloop()

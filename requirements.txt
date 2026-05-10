@@ -22,3 +22,4 @@ SpeechRecognition>=3.10.0  # Bengali / multilingual STT via free Google Web Spee
 Pillow>=10.0.0  # screen capture for see_my_screen vision tool
 chromadb>=1.5.0  # semantic recall via local ONNX embeddings
 customtkinter>=5.2.0  # desktop UI
+pystray>=0.19  # system tray + minimize-to-tray

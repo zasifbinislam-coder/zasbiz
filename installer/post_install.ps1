@@ -81,6 +81,8 @@ if ($claudeExe) {
 Write-Step "Creating shortcuts..."
 $wsh = New-Object -ComObject WScript.Shell
 $pythonw = "$InstallDir\.venv\Scripts\pythonw.exe"
+$iconPath = "$InstallDir\zasbiz\ui\zasbiz.ico"
+if (-not (Test-Path $iconPath)) { $iconPath = "$pythonw,0" }
 
 $desktop = [Environment]::GetFolderPath("Desktop")
 $desktopLink = "$desktop\Zasbiz.lnk"
@@ -88,7 +90,7 @@ $sc1 = $wsh.CreateShortcut($desktopLink)
 $sc1.TargetPath = $pythonw
 $sc1.Arguments = "-m zasbiz.ui"
 $sc1.WorkingDirectory = $InstallDir
-$sc1.IconLocation = "$pythonw,0"
+$sc1.IconLocation = $iconPath
 $sc1.Description = "Zasbiz - personal AI assistant"
 $sc1.Save()
 Write-Ok "desktop shortcut: $desktopLink"
@@ -99,7 +101,7 @@ $sc2 = $wsh.CreateShortcut($startLink)
 $sc2.TargetPath = $pythonw
 $sc2.Arguments = "-m zasbiz.ui"
 $sc2.WorkingDirectory = $InstallDir
-$sc2.IconLocation = "$pythonw,0"
+$sc2.IconLocation = $iconPath
 $sc2.Description = "Zasbiz - personal AI assistant"
 $sc2.Save()
 Write-Ok "start menu shortcut: $startLink"

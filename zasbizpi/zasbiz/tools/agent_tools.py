@@ -64,14 +64,23 @@ def _delegate(
         user_question,
     ]
     log.info("delegating to %s | chars=%d", label, len(user_question))
+
+    # Match bridge.py: strip stub ANTHROPIC_API_KEY (force OAuth/Max),
+    # use DEVNULL stdin (avoid pythonw stdin-wait), no console window on Windows.
+    sub_env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    creationflags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+
     try:
         result = subprocess.run(
             args,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=timeout_s,
+            env=sub_env,
+            creationflags=creationflags,
         )
     except subprocess.TimeoutExpired:
         return {"error": f"{label} timed out after {timeout_s}s"}

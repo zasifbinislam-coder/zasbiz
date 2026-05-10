@@ -22,7 +22,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=C:\Users\prant\Desktop\zasbiz\dist
 OutputBaseFilename=Zasbiz-Setup-{#MyAppVersion}
-SetupIconFile=
+SetupIconFile={#MySrcRoot}\zasbiz\ui\zasbiz.ico
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
@@ -35,7 +35,7 @@ DisableReadyPage=no
 DisableFinishedPage=no
 ShowLanguageDialog=no
 UninstallDisplayName={#MyAppName}
-UninstallDisplayIcon={app}\zasbiz_icon.ico
+UninstallDisplayIcon={app}\zasbiz\ui\zasbiz.ico
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
