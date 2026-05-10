@@ -36,6 +36,13 @@ build/
 # installer/wizard_small.bmp
 # zasbiz/ui/zasbiz.ico
 
+# Wake-word model artifacts — Sir trains these via Colab; large binaries that
+# don't belong in source control. The notebook + README that produce them ARE
+# committed.
+zasbiz/voice/wake_models/*.onnx
+zasbiz/voice/wake_models/*.tflite
+zasbiz/voice/wake_models/*.ppn
+
 # Smoke / phase test artifacts (in case any slip through)
 _smoke*.py
 _phase*.py
