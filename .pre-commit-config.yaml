@@ -1,0 +1,43 @@
+# Pre-commit hooks for Zasbiz.
+#
+# Install on a fresh clone:
+#   .venv/Scripts/python -m pip install pre-commit detect-secrets
+#   .venv/Scripts/pre-commit install
+#
+# After that, every `git commit` runs these checks. If detect-secrets sees a new
+# high-entropy string or a known-bad pattern (Anthropic keys, AWS, GitHub PATs,
+# private RSA keys, etc.), the commit is blocked until you either remove the
+# secret or mark it as a false positive in .secrets.baseline.
+#
+# Manually scan everything once:
+#   .venv/Scripts/pre-commit run --all-files
+
+repos:
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: ["--baseline", ".secrets.baseline"]
+        exclude: |
+          (?x)^(
+              \.venv/.*|
+              \.chroma/.*|
+              \.vosk_models/.*|
+              logs/.*|
+              dist/.*|
+              .*\.zasbiz_memory\.db.*|
+              .*\.bmp|
+              .*\.ico|
+              \.secrets\.baseline
+          )$
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+        exclude: \.bmp$|\.ico$
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]   # 1 MB cap; force confirmation for bigger blobs
+      - id: detect-private-key   # blocks RSA/SSH/etc private keys
