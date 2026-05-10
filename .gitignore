@@ -24,6 +24,7 @@ build/
 
 # Runtime locks / pid files
 .scheduler_owner.pid
+.ui.pid
 *.pid
 
 # Build artifacts (regeneratable but committed for easy fresh-clone install)

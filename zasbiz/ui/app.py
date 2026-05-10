@@ -50,6 +50,49 @@ ctk.set_default_color_theme("blue")
 USER_NAME = os.environ.get("ZASBIZ_USER_NAME", "Sir")
 LANG = os.environ.get("ZASBIZ_LANG", "en").lower()
 ICON_PATH = Path(__file__).resolve().parent / "zasbiz.ico"
+LOCK_PATH = CONFIG.project_root / ".ui.pid"
+
+
+def _existing_ui_alive() -> int | None:
+    """If another zasbiz.ui process is already running, return its pid; else None."""
+    try:
+        pid = int(LOCK_PATH.read_text().strip())
+    except (FileNotFoundError, ValueError, OSError):
+        return None
+    if pid == os.getpid():
+        return None
+    try:
+        import psutil
+
+        p = psutil.Process(pid)
+        if p.is_running() and p.status() != psutil.STATUS_ZOMBIE:
+            # Confirm it's actually a zasbiz.ui (not some random reused pid)
+            try:
+                cmd = " ".join(p.cmdline()).lower()
+                if "zasbiz.ui" in cmd:
+                    return pid
+            except Exception:  # noqa: BLE001
+                return pid  # be conservative — assume same kind
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _take_ui_lock() -> bool:
+    try:
+        LOCK_PATH.write_text(str(os.getpid()))
+        return True
+    except OSError as e:
+        log.warning("could not write UI lock %s: %s", LOCK_PATH, e)
+        return False
+
+
+def _release_ui_lock() -> None:
+    try:
+        if LOCK_PATH.exists() and LOCK_PATH.read_text().strip() == str(os.getpid()):
+            LOCK_PATH.unlink()
+    except OSError:
+        pass
 
 
 class ZasbizApp(ctk.CTk):
@@ -509,6 +552,7 @@ class ZasbizApp(ctk.CTk):
         pass
 
     def _real_quit(self) -> None:
+        _release_ui_lock()
         try:
             self.destroy()
         except Exception:  # noqa: BLE001
@@ -554,6 +598,25 @@ class ZasbizApp(ctk.CTk):
 
 
 def main() -> int:
+    # Single-instance check — refuse to launch a second copy
+    if "--check" not in sys.argv:
+        existing = _existing_ui_alive()
+        if existing is not None:
+            log.info("another zasbiz.ui is already running pid=%d — exiting", existing)
+            # Brief toast so Sir knows why nothing happened
+            try:
+                from zasbiz.notifications import notify
+
+                notify(
+                    "Zasbiz already running",
+                    f"Existing window (pid {existing}) is in the system tray. "
+                    "Right-click the tray icon or open it from there.",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return 0
+        _take_ui_lock()
+
     app = ZasbizApp()
     if "--check" in sys.argv:
         app.update_idletasks()
@@ -566,7 +629,10 @@ def main() -> int:
                 pass
         app.destroy()
         return 0
-    app.mainloop()
+    try:
+        app.mainloop()
+    finally:
+        _release_ui_lock()
     return 0
 
 

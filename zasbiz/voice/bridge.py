@@ -53,6 +53,14 @@ def _resolve_claude() -> str:
     )
 
 
+def _model_args() -> list[str]:
+    """Return ['--model', '<id>'] if ZASBIZ_CLAUDE_MODEL is set, else []."""
+    model = os.environ.get("ZASBIZ_CLAUDE_MODEL", "").strip()
+    if model:
+        return ["--model", model]
+    return []
+
+
 def ask_claude(prompt: str, *, continue_last: bool = False, timeout_s: int = 120) -> str:
     """Send a prompt to Claude Code in print mode. Returns the final text reply."""
     claude = _resolve_claude()
@@ -60,7 +68,7 @@ def ask_claude(prompt: str, *, continue_last: bool = False, timeout_s: int = 120
     # so Claude Code would otherwise decline every MCP/built-in tool call.
     # Safety floor stays in place: zasbiz MCP tools still apply hard-deny
     # patterns + workspace jail + allow-list internally.
-    args = [claude, "-p", "--permission-mode", "bypassPermissions", prompt]
+    args = [claude, "-p", "--permission-mode", "bypassPermissions", *_model_args(), prompt]
     if continue_last:
         args.insert(1, "--continue")
 
@@ -200,6 +208,7 @@ def ask_claude_stream(
         "--output-format", "stream-json",
         "--include-partial-messages",
         "--verbose",
+        *_model_args(),
         prompt,
     ]
     if continue_last:
