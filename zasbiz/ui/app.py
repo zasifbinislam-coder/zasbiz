@@ -18,6 +18,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -72,6 +73,10 @@ class ZasbizApp(ctk.CTk):
         self._tts_enabled = ctk.BooleanVar(value=True)
         self._tray_icon = None
         self._tray_thread: threading.Thread | None = None
+        self._stream_handle = None  # filled while a streamed reply is in flight
+        self._last_user_text: str | None = None
+        self._last_reply_at: float = 0.0  # for --continue follow-up window
+        self._stream_buffer: list[str] = []  # accumulated chunks for current stream
 
         self._build_ui()
         self._build_chat_tags()
@@ -180,6 +185,13 @@ class ZasbizApp(ctk.CTk):
         )
         self.send_button.grid(row=0, column=2, padx=(0, 16), pady=12)
 
+        # Stop button — same slot as Send. Hidden by default; shown while a stream is in flight.
+        self.stop_button = ctk.CTkButton(
+            bottom, text="Stop", width=80, height=58,
+            fg_color="#7f1d1d", hover_color="#dc2626",
+            command=self._on_stop_click,
+        )
+
         # Greeting
         self._append_role("Zasbiz", "zasbiz")
         self._append_markdown(self._greeting())
@@ -238,34 +250,98 @@ class ZasbizApp(ctk.CTk):
         if not text:
             return
         self.input_box.delete("1.0", "end")
+        self._last_user_text = text
         self._append_role(USER_NAME, "user")
         self._append_plain(text + "\n")
-        self._set_busy(True, "thinking…")
-        threading.Thread(target=self._dispatch_text, args=(text,), daemon=True).start()
+        self._set_busy(True, "streaming…")
+        self._show_stop_button()
+        # Start a streaming reply: each chunk appears live in the chat.
+        threading.Thread(target=self._dispatch_text_stream, args=(text,), daemon=True).start()
 
-    def _dispatch_text(self, text: str) -> None:
-        try:
-            from zasbiz.voice.bridge import ask_claude
+    # ---------- streaming reply path ----------
+    def _should_continue_session(self) -> bool:
+        """Pass --continue if the previous reply ended within the last 5 minutes."""
+        if not self._last_reply_at:
+            return False
+        return (time.time() - self._last_reply_at) < 300  # 5 min window
 
-            reply = ask_claude(text, timeout_s=180)
-        except Exception as e:  # noqa: BLE001
-            log.exception("dispatch failed")
-            reply = f"[error] {type(e).__name__}: {e}"
+    def _begin_streaming_reply(self) -> None:
+        self._stream_buffer = []
+        self._append_role("Zasbiz", "zasbiz")
 
-        self.after(0, lambda: self._on_reply(reply))
+    def _append_streaming_chunk(self, delta: str) -> None:
+        self._stream_buffer.append(delta)
+        self.chat.configure(state="normal")
+        self.chat.insert("end", delta)
+        self.chat.see("end")
+        self.chat.configure(state="disabled")
 
-    def _on_reply(self, reply: str) -> None:
-        if reply.startswith("[error]"):
-            self._append_role("error", "error")
-            self._append_plain(reply[7:].strip() + "\n")
-        else:
-            self._append_role("Zasbiz", "zasbiz")
-            self._append_markdown(reply)
+    def _end_streaming_reply(self, full: str) -> None:
+        # close the message with a trailing newline, then handle TTS / errors
+        self.chat.configure(state="normal")
+        self.chat.insert("end", "\n")
+        self.chat.configure(state="disabled")
+
+        clean = full.strip()
+        if clean.startswith("[error]") or clean.startswith("Claude Code exited"):
+            # Error case — redo as error-tagged note (the streamed text already shows raw error)
+            log.warning("stream ended in error: %s", clean[:200])
+        elif clean and clean != "[cancelled]":
             if self._tts_enabled.get():
-                # Strip markdown for TTS so Claude doesn't say "asterisk asterisk bold"
-                speakable = self._strip_markdown(reply)
+                speakable = self._strip_markdown(clean)
                 threading.Thread(target=self._speak, args=(speakable,), daemon=True).start()
+        elif clean == "[cancelled]":
+            self._append_role("system", "muted")
+            self._append_plain("(stopped)\n")
+
+        self._stream_handle = None
+        self._last_reply_at = time.time()
+        self._hide_stop_button()
         self._set_busy(False, "ready")
+
+    def _dispatch_text_stream(self, text: str) -> None:
+        from zasbiz.voice.bridge import ask_claude_stream
+
+        # UI-thread setup: show "Zasbiz" header before the first chunk
+        self.after(0, self._begin_streaming_reply)
+
+        def on_chunk(delta: str) -> None:
+            # Marshal back onto Tk thread for safe widget mutation
+            self.after(0, lambda d=delta: self._append_streaming_chunk(d))
+
+        def handle_sink(handle) -> None:
+            self._stream_handle = handle
+
+        try:
+            full = ask_claude_stream(
+                text,
+                on_chunk,
+                continue_last=self._should_continue_session(),
+                timeout_s=240,
+                handle_sink=handle_sink,
+            )
+        except Exception as e:  # noqa: BLE001
+            log.exception("stream failed")
+            full = f"[error] {type(e).__name__}: {e}"
+            self.after(0, lambda d=full: self._append_streaming_chunk(d))
+
+        self.after(0, lambda f=full: self._end_streaming_reply(f))
+
+    def _on_stop_click(self) -> None:
+        h = self._stream_handle
+        if h is not None:
+            log.info("user clicked Stop — cancelling stream")
+            h.cancel()
+        self._hide_stop_button()
+        # _end_streaming_reply runs on its own when the subprocess exits.
+
+    def _show_stop_button(self) -> None:
+        self.send_button.grid_remove()
+        self.stop_button.grid(row=0, column=2, padx=(0, 16), pady=12)
+
+    def _hide_stop_button(self) -> None:
+        self.stop_button.grid_remove()
+        self.send_button.grid(row=0, column=2, padx=(0, 16), pady=12)
 
     @staticmethod
     def _strip_markdown(md: str) -> str:
@@ -344,10 +420,12 @@ class ZasbizApp(ctk.CTk):
             self._append_role("system", "muted")
             self._append_plain("(didn't catch anything)\n")
             return
+        self._last_user_text = text
         self._append_role(USER_NAME, "user")
         self._append_plain(text + "\n")
-        self.status_label.configure(text="thinking…")
-        threading.Thread(target=self._dispatch_text, args=(text,), daemon=True).start()
+        self.status_label.configure(text="streaming…")
+        self._show_stop_button()
+        threading.Thread(target=self._dispatch_text_stream, args=(text,), daemon=True).start()
 
     # ---------- language toggle ----------
     def _on_lang_change(self, value: str) -> None:
