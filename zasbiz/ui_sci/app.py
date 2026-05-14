@@ -1,0 +1,218 @@
+"""Sci-fi Zasbiz UI — pywebview + HTML/CSS/JS frontend.
+
+A separate launcher (`python -m zasbiz.ui_sci`) that opens a chromium window
+hosting a HUD-style interface inspired by Tony Stark's JARVIS console. Reuses
+the same voice / bridge / memory backends as the CustomTkinter UI in
+`zasbiz.ui` — both launchers are valid, Sir picks one.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import threading
+from datetime import datetime
+from pathlib import Path
+
+# UI never makes API calls — Claude Code subprocess does. Stub for config validate.
+os.environ.setdefault("ANTHROPIC_API_KEY", "ui-no-key-needed")
+
+# Ensure imports work
+_HERE = Path(__file__).resolve().parent.parent.parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from zasbiz.config import CONFIG  # noqa: E402
+
+LOG_DIR = CONFIG.project_root / "logs"
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(name)s %(levelname)s %(message)s",
+    handlers=[logging.FileHandler(LOG_DIR / "zasbiz_ui_sci.log", encoding="utf-8")],
+)
+log = logging.getLogger("zasbiz.ui_sci")
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+INDEX_FILE = WEB_DIR / "index.html"
+
+
+class Api:
+    """Bridge exposed to JS as window.pywebview.api.<method>(...)."""
+
+    def __init__(self) -> None:
+        self._window = None  # set after create_window
+        self._last_reply_at: float = 0.0
+        self._stream_handle = None
+
+    def set_window(self, window) -> None:
+        self._window = window
+
+    # ---------- exposed to JS ----------
+    def get_status(self) -> dict:
+        """Live HUD readout for the right sidebar."""
+        import psutil
+
+        from zasbiz.scheduler import _read_owner_pid
+
+        try:
+            owner_pid = _read_owner_pid()
+            daemon_alive = False
+            if owner_pid is not None:
+                try:
+                    daemon_alive = psutil.Process(owner_pid).is_running()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+        except Exception:  # noqa: BLE001
+            owner_pid, daemon_alive = None, False
+
+        vm = psutil.virtual_memory()
+        du = psutil.disk_usage(str(Path.home().anchor or "/"))
+
+        # Scheduled tasks count
+        try:
+            from zasbiz.memory import get_memory
+
+            mem = get_memory()
+            cur = mem.conn.execute("SELECT COUNT(*) FROM scheduled_tasks WHERE active=1")
+            n_tasks = cur.fetchone()[0]
+            cur = mem.conn.execute("SELECT COUNT(*) FROM turns")
+            n_turns = cur.fetchone()[0]
+            cur = mem.conn.execute("SELECT COUNT(*) FROM facts")
+            n_facts = cur.fetchone()[0]
+        except Exception:  # noqa: BLE001
+            n_tasks, n_turns, n_facts = 0, 0, 0
+
+        return {
+            "cpu_percent": round(psutil.cpu_percent(interval=None), 1),
+            "ram_used_gb": round(vm.used / 1e9, 1),
+            "ram_total_gb": round(vm.total / 1e9, 1),
+            "ram_percent": vm.percent,
+            "disk_percent": du.percent,
+            "disk_used_gb": round(du.used / 1e9, 1),
+            "disk_total_gb": round(du.total / 1e9, 1),
+            "now": datetime.now().strftime("%H:%M:%S"),
+            "date": datetime.now().strftime("%a %d %b"),
+            "daemon_alive": daemon_alive,
+            "daemon_pid": owner_pid,
+            "scheduled_tasks": n_tasks,
+            "memory_turns": n_turns,
+            "memory_facts": n_facts,
+            "model": os.environ.get("ZASBIZ_CLAUDE_MODEL", "(default)"),
+            "lang": os.environ.get("ZASBIZ_LANG", "en"),
+        }
+
+    def send_message(self, text: str) -> dict:
+        """Dispatch a chat message — runs in a thread, streams chunks back via JS."""
+        import time
+
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "error": "empty"}
+
+        log.info("send_message chars=%d", len(text))
+
+        def worker() -> None:
+            try:
+                from zasbiz.voice.bridge import ask_claude_stream
+
+                def on_chunk(delta: str) -> None:
+                    if self._window is not None:
+                        # Push delta to JS — JS function appendChunk handles it
+                        try:
+                            self._window.evaluate_js(
+                                f"window.zasbiz.appendChunk({json.dumps(delta)})"
+                            )
+                        except Exception as e:  # noqa: BLE001
+                            log.warning("evaluate_js failed: %s", e)
+
+                use_continue = (time.time() - self._last_reply_at) < 300
+                full = ask_claude_stream(
+                    text, on_chunk, continue_last=use_continue, timeout_s=180
+                )
+                self._last_reply_at = time.time()
+                if self._window is not None:
+                    self._window.evaluate_js(
+                        f"window.zasbiz.endReply({json.dumps(full)})"
+                    )
+            except Exception as e:  # noqa: BLE001
+                log.exception("send_message worker failed")
+                if self._window is not None:
+                    self._window.evaluate_js(
+                        f"window.zasbiz.endReply({json.dumps(f'[error] {type(e).__name__}: {e}')})"
+                    )
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True}
+
+    def start_voice(self) -> dict:
+        """Push-to-talk: record until silence, transcribe, send as message."""
+        def worker() -> None:
+            try:
+                from zasbiz.voice.audio import record_until_silence
+                from zasbiz.voice.stt import transcribe
+
+                if self._window is not None:
+                    self._window.evaluate_js("window.zasbiz.voiceStarted()")
+                audio = record_until_silence(max_seconds=12.0, silence_seconds=1.2)
+                if self._window is not None:
+                    self._window.evaluate_js("window.zasbiz.voiceTranscribing()")
+                result = transcribe(audio)
+                text = result.get("text", "").strip()
+                if self._window is not None:
+                    self._window.evaluate_js(
+                        f"window.zasbiz.voiceText({json.dumps(text)})"
+                    )
+                if text:
+                    self.send_message(text)
+            except Exception as e:  # noqa: BLE001
+                log.exception("voice failed")
+                if self._window is not None:
+                    self._window.evaluate_js(
+                        f"window.zasbiz.voiceFailed({json.dumps(str(e))})"
+                    )
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True}
+
+    def speak(self, text: str) -> dict:
+        """Speak `text` via edge-tts (used by JS when a reply completes)."""
+        def worker() -> None:
+            try:
+                from zasbiz.voice.tts import speak
+
+                speak(text)
+            except Exception as e:  # noqa: BLE001
+                log.warning("speak failed: %s", e)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True}
+
+
+def main() -> int:
+    import webview
+
+    if not INDEX_FILE.exists():
+        log.error("missing %s", INDEX_FILE)
+        return 1
+
+    api = Api()
+    window = webview.create_window(
+        title="Zasbiz · Personal AI",
+        url=str(INDEX_FILE),
+        js_api=api,
+        width=1280,
+        height=820,
+        min_size=(960, 600),
+        background_color="#000510",
+        text_select=True,
+        confirm_close=False,
+    )
+    api.set_window(window)
+    webview.start(debug=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
