@@ -230,12 +230,15 @@ class ZasbizApp(ctk.CTk):
         # ----- quick-action chips (Bengali suggestions, one click sends) -----
         chips = ctk.CTkFrame(self, height=40, corner_radius=0, fg_color=("#0a0f1c", "#0a0f1c"))
         chips.grid(row=3, column=0, sticky="ew")
+        # Chip labels are Banglish (easy for Sir to read at a glance), but the
+        # prompts sent are Bengali Unicode so they bypass the local-LLM router
+        # and go to Claude where Bengali quality is good.
         chip_specs = [
-            ("⏰ Akhon koyta baje", "akhon koyta baje"),
-            ("📊 System status", "amar system status ki"),
-            ("🌤 Weather", "ajke Dhakar weather kemon"),
-            ("📋 Today's reminders", "ajke amar ki ki reminder ase"),
-            ("🎵 Play song", "akta gaan play koro"),
+            ("⏰ Akhon koyta baje", "এখন কয়টা বাজে?"),
+            ("📊 System status", "আমার সিস্টেম স্ট্যাটাস কী?"),
+            ("🌤 Weather", "আজকে ঢাকার আবহাওয়া কেমন?"),
+            ("📋 Today's reminders", "আজকে আমার কি কি reminder আছে?"),
+            ("🎵 Play song", "একটা বাংলা গান চালাও"),
         ]
         for i, (label, prompt) in enumerate(chip_specs):
             ctk.CTkButton(

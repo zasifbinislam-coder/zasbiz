@@ -66,6 +66,37 @@ _NEEDS_CLAUDE = re.compile(
     re.IGNORECASE,
 )
 
+# Banglish content words — if any of these appear, the prompt is almost
+# certainly Bengali written in Roman script. Local 3B models don't
+# understand Banglish, so route to Claude.
+_BANGLISH_WORDS = re.compile(
+    r"\b(?:ami|amar|amake|amader|tumi|tomar|tomader|apni|apnar|"
+    r"ki|kemon|kotha|koyta|baje|akhon|ajke|kalke|gotokal|"
+    r"ache|ase|achi|acho|achen|"
+    r"korbo|koro|kore|korle|korte|korta|korlam|korbe|"
+    r"bole|bolo|bolba|bolba|bolbe|bolun|"
+    r"na|ha|hae|jate|jeno|ato|kichu|kichui|kothai|kothao|"
+    r"sob|baki|ekta|akta|du(?:i|to)|tin|char|"
+    r"sundor|valo|kharap|"
+    r"gaan|porashuna|porashona|"
+    r"oitai|aita|aitar|aitai|oita|oitar|"
+    r"bondhu|bhai|bon|baba|ma|"
+    r"jabo|ascho|asbe|jate|"
+    r"kor|den|nai|naki|"
+    r"kibhabe|kibhae|keno|kano|kibo|"
+    r"reminder|status|system\s+ki|"
+    r"khichu|kichui|kichuto|kichuna|"
+    r"jamon|jokhon|tokhon|"
+    r"basi|basa|sojhe|sotti|"
+    r"sahajjo|sahajya|"
+    r"valoi|kothao|onek|aro|aktu|aktuk|"
+    r"chaitaci|chai|chao|chaite|"
+    r"dorkar|dorkari|bondho|chalu|"
+    r"hote|hobe|hocche|hoyeche|"
+    r"agroho|jonno)\b",
+    re.IGNORECASE,
+)
+
 
 def is_available() -> bool:
     """True if the Ollama daemon is up AND the configured model is pulled."""
@@ -88,9 +119,12 @@ def should_route_local(prompt: str) -> bool:
     if not ROUTING_ENABLED or not is_available():
         return False
     # Non-ASCII (Bengali, Hindi, Arabic, CJK, etc.) → claude. The small local
-    # models (llama3.2:3b, qwen2.5:3b) hallucinate badly outside English. Until
-    # Sir pulls a stronger multilingual model, keep non-English on Claude.
+    # models (llama3.2:3b, qwen2.5:3b) hallucinate badly outside English.
     if any(ord(c) > 127 for c in prompt):
+        return False
+    # Banglish (Bengali written in Roman script) → claude. Looks like ASCII
+    # English to a regex but the small local models don't understand it.
+    if _BANGLISH_WORDS.search(prompt):
         return False
     # Anything with tool-words → claude
     if _NEEDS_CLAUDE.search(prompt):
