@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from ..memory import get_memory
 from .registry import tool
 
@@ -144,3 +146,69 @@ def memory_stats() -> dict:
     base = get_memory().stats()
     base["semantic"] = get_semantic_index().stats()
     return base
+
+
+@tool(
+    name="compact_memory",
+    description=(
+        "Delete turns older than N days to keep memory.db from growing forever. "
+        "Defaults to dry_run=true — preview what would be deleted without touching "
+        "anything. Set dry_run=false to actually delete. ALWAYS keeps facts; only "
+        "purges raw conversation turns + their semantic embeddings. The current "
+        "conversation is never touched regardless of age."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "older_than_days": {"type": "integer", "default": 180, "minimum": 1},
+            "dry_run": {"type": "boolean", "default": True},
+        },
+        "required": [],
+    },
+)
+def compact_memory(older_than_days: int = 180, dry_run: bool = True) -> dict:
+    mem = get_memory()
+    cutoff = (datetime.utcnow() - timedelta(days=older_than_days)).isoformat() + "Z"
+
+    cur = mem.conn.execute(
+        "SELECT COUNT(*) FROM turns WHERE created_at < ? AND conversation_id != ?",
+        (cutoff, mem.conversation_id),
+    )
+    n_turns = cur.fetchone()[0]
+
+    cur = mem.conn.execute(
+        "SELECT COUNT(*) FROM turn_embeddings te "
+        "JOIN turns t ON t.id = te.turn_id "
+        "WHERE t.created_at < ? AND t.conversation_id != ?",
+        (cutoff, mem.conversation_id),
+    )
+    n_embeddings = cur.fetchone()[0]
+
+    result = {
+        "older_than_days": older_than_days,
+        "cutoff": cutoff,
+        "turns_matched": n_turns,
+        "embeddings_matched": n_embeddings,
+        "dry_run": dry_run,
+        "deleted": False,
+    }
+
+    if dry_run or n_turns == 0:
+        return result
+
+    # Real delete: embeddings cascade via FK, turns trigger removes FTS entries
+    mem.conn.execute(
+        "DELETE FROM turn_embeddings WHERE turn_id IN ("
+        "SELECT id FROM turns WHERE created_at < ? AND conversation_id != ?"
+        ")",
+        (cutoff, mem.conversation_id),
+    )
+    mem.conn.execute(
+        "DELETE FROM turns WHERE created_at < ? AND conversation_id != ?",
+        (cutoff, mem.conversation_id),
+    )
+    # Vacuum to reclaim disk
+    mem.conn.commit()
+    mem.conn.execute("VACUUM")
+    result["deleted"] = True
+    return result

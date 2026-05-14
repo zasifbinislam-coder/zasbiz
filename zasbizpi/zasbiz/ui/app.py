@@ -18,6 +18,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -49,6 +50,49 @@ ctk.set_default_color_theme("blue")
 USER_NAME = os.environ.get("ZASBIZ_USER_NAME", "Sir")
 LANG = os.environ.get("ZASBIZ_LANG", "en").lower()
 ICON_PATH = Path(__file__).resolve().parent / "zasbiz.ico"
+LOCK_PATH = CONFIG.project_root / ".ui.pid"
+
+
+def _existing_ui_alive() -> int | None:
+    """If another zasbiz.ui process is already running, return its pid; else None."""
+    try:
+        pid = int(LOCK_PATH.read_text().strip())
+    except (FileNotFoundError, ValueError, OSError):
+        return None
+    if pid == os.getpid():
+        return None
+    try:
+        import psutil
+
+        p = psutil.Process(pid)
+        if p.is_running() and p.status() != psutil.STATUS_ZOMBIE:
+            # Confirm it's actually a zasbiz.ui (not some random reused pid)
+            try:
+                cmd = " ".join(p.cmdline()).lower()
+                if "zasbiz.ui" in cmd:
+                    return pid
+            except Exception:  # noqa: BLE001
+                return pid  # be conservative — assume same kind
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _take_ui_lock() -> bool:
+    try:
+        LOCK_PATH.write_text(str(os.getpid()))
+        return True
+    except OSError as e:
+        log.warning("could not write UI lock %s: %s", LOCK_PATH, e)
+        return False
+
+
+def _release_ui_lock() -> None:
+    try:
+        if LOCK_PATH.exists() and LOCK_PATH.read_text().strip() == str(os.getpid()):
+            LOCK_PATH.unlink()
+    except OSError:
+        pass
 
 
 class ZasbizApp(ctk.CTk):
@@ -72,7 +116,19 @@ class ZasbizApp(ctk.CTk):
         self._tts_enabled = ctk.BooleanVar(value=True)
         self._tray_icon = None
         self._tray_thread: threading.Thread | None = None
+        self._stream_handle = None  # filled while a streamed reply is in flight
+        self._last_user_text: str | None = None
+        self._last_reply_at: float = 0.0  # for --continue follow-up window
+        self._stream_buffer: list[str] = []  # accumulated chunks for current stream
+        self._streaming_tts = None  # zasbiz.voice.streaming_tts.StreamingTts | None
 
+        # Gemini-style conversation mode: after Zasbiz speaks, auto-listen again
+        # until the user stays silent for `_max_silent_turns` consecutive listens.
+        self._in_conversation = False
+        self._silent_streak = 0
+        self._max_silent_turns = 2  # ~16-24s of silence before exit
+
+        self._last_rate_limit_warning_at: float = 0.0
         self._build_ui()
         self._build_chat_tags()
         self._setup_tray()
@@ -142,8 +198,15 @@ class ZasbizApp(ctk.CTk):
         self.lang_button.grid(row=0, column=4, padx=(0, 12), pady=12, sticky="e")
 
         ctk.CTkCheckBox(top, text="speak", variable=self._tts_enabled, width=70).grid(
-            row=0, column=5, padx=(0, 16), pady=12, sticky="e"
+            row=0, column=5, padx=(0, 8), pady=12, sticky="e"
         )
+
+        ctk.CTkButton(
+            top, text="⚙", width=36, height=28,
+            fg_color="transparent", hover_color="#1e293b",
+            font=ctk.CTkFont(size=16),
+            command=self._open_settings,
+        ).grid(row=0, column=6, padx=(0, 12), pady=12, sticky="e")
 
         # ----- chat area -----
         self.chat = ctk.CTkTextbox(
@@ -179,6 +242,13 @@ class ZasbizApp(ctk.CTk):
             command=self._on_send_click,
         )
         self.send_button.grid(row=0, column=2, padx=(0, 16), pady=12)
+
+        # Stop button — same slot as Send. Hidden by default; shown while a stream is in flight.
+        self.stop_button = ctk.CTkButton(
+            bottom, text="Stop", width=80, height=58,
+            fg_color="#7f1d1d", hover_color="#dc2626",
+            command=self._on_stop_click,
+        )
 
         # Greeting
         self._append_role("Zasbiz", "zasbiz")
@@ -238,34 +308,188 @@ class ZasbizApp(ctk.CTk):
         if not text:
             return
         self.input_box.delete("1.0", "end")
+        self._last_user_text = text
         self._append_role(USER_NAME, "user")
         self._append_plain(text + "\n")
-        self._set_busy(True, "thinking…")
-        threading.Thread(target=self._dispatch_text, args=(text,), daemon=True).start()
+        self._set_busy(True, "streaming…")
+        self._show_stop_button()
+        # Start a streaming reply: each chunk appears live in the chat.
+        threading.Thread(target=self._dispatch_text_stream, args=(text,), daemon=True).start()
 
-    def _dispatch_text(self, text: str) -> None:
-        try:
-            from zasbiz.voice.bridge import ask_claude
+    # ---------- streaming reply path ----------
+    def _should_continue_session(self) -> bool:
+        """Pass --continue if the previous reply ended within the last 5 minutes."""
+        if not self._last_reply_at:
+            return False
+        return (time.time() - self._last_reply_at) < 300  # 5 min window
 
-            reply = ask_claude(text, timeout_s=180)
-        except Exception as e:  # noqa: BLE001
-            log.exception("dispatch failed")
-            reply = f"[error] {type(e).__name__}: {e}"
+    def _begin_streaming_reply(self) -> None:
+        self._stream_buffer = []
+        self._append_role("Zasbiz", "zasbiz")
+        # Spin up sentence-streaming TTS so audio starts before the full reply finishes
+        self._streaming_tts = None
+        if self._tts_enabled.get():
+            try:
+                from zasbiz.voice.streaming_tts import StreamingTts
 
-        self.after(0, lambda: self._on_reply(reply))
+                self._streaming_tts = StreamingTts()
+            except Exception as e:  # noqa: BLE001
+                log.warning("streaming TTS unavailable: %s", e)
 
-    def _on_reply(self, reply: str) -> None:
-        if reply.startswith("[error]"):
-            self._append_role("error", "error")
-            self._append_plain(reply[7:].strip() + "\n")
+    def _append_streaming_chunk(self, delta: str) -> None:
+        self._stream_buffer.append(delta)
+        self.chat.configure(state="normal")
+        self.chat.insert("end", delta)
+        self.chat.see("end")
+        self.chat.configure(state="disabled")
+        # Feed the same chunk to TTS — it'll buffer until a full sentence is ready
+        if self._streaming_tts is not None:
+            try:
+                self._streaming_tts.feed(delta)
+            except Exception as e:  # noqa: BLE001
+                log.warning("streaming TTS feed failed: %s", e)
+
+    def _end_streaming_reply(self, full: str) -> None:
+        # Snap-to-markdown: delete the raw streamed text and re-insert with markdown tags
+        # so the final reply renders bold/italic/code/headings/lists properly.
+        clean = full.strip()
+        is_displayable = (
+            clean
+            and not clean.startswith("[error]")
+            and not clean.startswith("Claude Code exited")
+            and clean != "[cancelled]"
+        )
+        if is_displayable:
+            try:
+                self.chat.configure(state="normal")
+                # The streamed text started right after the "[hh:mm] Zasbiz\n" header.
+                # We walk back streamed_len chars from end-1c and re-render that span
+                # through the markdown formatter so bold/italic/code/lists render properly.
+                streamed_len = sum(len(c) for c in self._stream_buffer)
+                start_offset = streamed_len
+                start_idx = self.chat.index(f"end-1c -{start_offset}c")
+                self.chat.delete(start_idx, "end-1c")
+                # Re-insert with markdown tags
+                from zasbiz.ui.markdown_render import render as md_render
+
+                for segment, tag in md_render(clean):
+                    if tag is None:
+                        self.chat.insert("end", segment)
+                    else:
+                        self.chat.insert("end", segment, tag)
+                self.chat.insert("end", "\n")
+                self.chat.see("end")
+                self.chat.configure(state="disabled")
+            except Exception as e:  # noqa: BLE001
+                # Re-render failed; fall back to just appending a newline
+                log.warning("markdown snap-render failed: %s", e)
+                self.chat.configure(state="normal")
+                self.chat.insert("end", "\n")
+                self.chat.configure(state="disabled")
         else:
-            self._append_role("Zasbiz", "zasbiz")
-            self._append_markdown(reply)
-            if self._tts_enabled.get():
-                # Strip markdown for TTS so Claude doesn't say "asterisk asterisk bold"
-                speakable = self._strip_markdown(reply)
-                threading.Thread(target=self._speak, args=(speakable,), daemon=True).start()
+            self.chat.configure(state="normal")
+            self.chat.insert("end", "\n")
+            self.chat.configure(state="disabled")
+        if clean.startswith("[error]") or clean.startswith("Claude Code exited"):
+            log.warning("stream ended in error: %s", clean[:200])
+            if self._streaming_tts is not None:
+                self._streaming_tts.cancel()
+        elif clean == "[cancelled]":
+            self._append_role("system", "muted")
+            self._append_plain("(stopped)\n")
+            if self._streaming_tts is not None:
+                self._streaming_tts.cancel()
+        else:
+            # Normal completion — let the streaming TTS drain its remaining buffer
+            if self._streaming_tts is not None:
+                try:
+                    self._streaming_tts.end()
+                except Exception as e:  # noqa: BLE001
+                    log.warning("streaming TTS end failed: %s", e)
+
+        # If we were streaming TTS, hold its reference so we can wait for it to drain
+        finished_tts = self._streaming_tts
+        self._streaming_tts = None
+        self._stream_handle = None
+        self._last_reply_at = time.time()
+        self._hide_stop_button()
         self._set_busy(False, "ready")
+
+        # Conversation mode: after Zasbiz finishes speaking, re-open the mic.
+        # We must wait for audio playback to fully drain — otherwise the mic
+        # captures Zasbiz's own voice as the user's next input.
+        if (
+            self._in_conversation
+            and not clean.startswith("[error]")
+            and not clean.startswith("Claude Code exited")
+            and clean != "[cancelled]"
+        ):
+            self._wait_for_tts_then_listen(finished_tts)
+        else:
+            # Exit conversation on errors / cancellations / Claude failure
+            if self._in_conversation:
+                self._exit_conversation()
+
+    def _wait_for_tts_then_listen(self, tts) -> None:
+        """Poll until streaming TTS is fully finished, then re-open the mic."""
+        if tts is not None and not tts.is_finished:
+            self.after(250, lambda: self._wait_for_tts_then_listen(tts))
+            return
+        if not self._in_conversation:
+            return
+        # Small grace so the audio device fully releases before we re-record
+        self.after(400, self._start_listen_cycle)
+
+    def _dispatch_text_stream(self, text: str) -> None:
+        from zasbiz.voice.bridge import ask_claude_stream
+
+        # UI-thread setup: show "Zasbiz" header before the first chunk
+        self.after(0, self._begin_streaming_reply)
+
+        def on_chunk(delta: str) -> None:
+            # Marshal back onto Tk thread for safe widget mutation
+            self.after(0, lambda d=delta: self._append_streaming_chunk(d))
+
+        def handle_sink(handle) -> None:
+            self._stream_handle = handle
+
+        try:
+            full = ask_claude_stream(
+                text,
+                on_chunk,
+                continue_last=self._should_continue_session(),
+                timeout_s=240,
+                handle_sink=handle_sink,
+            )
+        except Exception as e:  # noqa: BLE001
+            log.exception("stream failed")
+            full = f"[error] {type(e).__name__}: {e}"
+            self.after(0, lambda d=full: self._append_streaming_chunk(d))
+
+        self.after(0, lambda f=full: self._end_streaming_reply(f))
+
+    def _on_stop_click(self) -> None:
+        h = self._stream_handle
+        if h is not None:
+            log.info("user clicked Stop — cancelling stream")
+            h.cancel()
+        if self._streaming_tts is not None:
+            try:
+                self._streaming_tts.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+        # Stop also exits conversation mode — Sir explicitly asked to halt
+        if self._in_conversation:
+            self._exit_conversation("(conversation ended)")
+        self._hide_stop_button()
+
+    def _show_stop_button(self) -> None:
+        self.send_button.grid_remove()
+        self.stop_button.grid(row=0, column=2, padx=(0, 16), pady=12)
+
+    def _hide_stop_button(self) -> None:
+        self.stop_button.grid_remove()
+        self.send_button.grid(row=0, column=2, padx=(0, 16), pady=12)
 
     @staticmethod
     def _strip_markdown(md: str) -> str:
@@ -293,13 +517,39 @@ class ZasbizApp(ctk.CTk):
 
     # ---------- voice ----------
     def _on_mic_click(self) -> None:
+        # If we're already in conversation mode, mic-click acts as Stop
+        if self._in_conversation and self._recording:
+            self._exit_conversation("(conversation ended by you)")
+            self._set_busy(False, "ready")
+            return
         if self._busy or self._recording:
+            return
+        # Entering Gemini-style conversation: first listen is just like before,
+        # but after Zasbiz finishes speaking we'll auto-listen again.
+        self._in_conversation = True
+        self._silent_streak = 0
+        self._start_listen_cycle()
+
+    def _start_listen_cycle(self) -> None:
+        """Open the mic and listen for one user utterance."""
+        if self._recording:
             return
         self._recording = True
         self._mic_pulse_phase = 0
         self._animate_mic()
-        self._set_busy(True, "listening…")
+        status = "listening… (conversation)" if self._in_conversation else "listening…"
+        self._set_busy(True, status)
         threading.Thread(target=self._voice_cycle, daemon=True).start()
+
+    def _exit_conversation(self, reason: str | None = None) -> None:
+        was_in = self._in_conversation
+        self._in_conversation = False
+        self._silent_streak = 0
+        self._recording = False
+        self.mic_button.configure(fg_color="#1e293b", hover_color="#334155", text="🎤")
+        if was_in and reason:
+            self._append_role("system", "muted")
+            self._append_plain(reason + "\n")
 
     def _animate_mic(self) -> None:
         """Pulse the mic button cyan↔red while recording."""
@@ -340,14 +590,33 @@ class ZasbizApp(ctk.CTk):
     def _on_voice_text(self, text: str) -> None:
         self._recording = False
         if not text:
+            # No speech captured. In conversation mode, give one more chance.
+            if self._in_conversation:
+                self._silent_streak += 1
+                if self._silent_streak < self._max_silent_turns:
+                    self._append_role("system", "muted")
+                    self._append_plain(
+                        f"(silence — listening again, {self._max_silent_turns - self._silent_streak} more chance)\n"
+                    )
+                    self.after(400, self._start_listen_cycle)
+                    return
+                # Two silent cycles in a row → end conversation
+                self._exit_conversation("(conversation ended — say something to start again)")
+                self._set_busy(False, "ready")
+                return
             self._set_busy(False, "ready")
             self._append_role("system", "muted")
             self._append_plain("(didn't catch anything)\n")
             return
+
+        # Got speech — reset silence counter, dispatch
+        self._silent_streak = 0
+        self._last_user_text = text
         self._append_role(USER_NAME, "user")
         self._append_plain(text + "\n")
-        self.status_label.configure(text="thinking…")
-        threading.Thread(target=self._dispatch_text, args=(text,), daemon=True).start()
+        self.status_label.configure(text="streaming…")
+        self._show_stop_button()
+        threading.Thread(target=self._dispatch_text_stream, args=(text,), daemon=True).start()
 
     # ---------- language toggle ----------
     def _on_lang_change(self, value: str) -> None:
@@ -431,11 +700,23 @@ class ZasbizApp(ctk.CTk):
         pass
 
     def _real_quit(self) -> None:
+        _release_ui_lock()
         try:
             self.destroy()
         except Exception:  # noqa: BLE001
             pass
         os._exit(0)
+
+    # ---------- settings ----------
+    def _open_settings(self) -> None:
+        try:
+            from zasbiz.ui.settings_dialog import SettingsDialog
+
+            SettingsDialog(self)
+        except Exception as e:  # noqa: BLE001
+            log.exception("could not open settings dialog")
+            self._append_role("error", "error")
+            self._append_plain(f"settings failed: {type(e).__name__}: {e}\n")
 
     # ---------- daemon status polling ----------
     def _poll_status(self) -> None:
@@ -443,6 +724,39 @@ class ZasbizApp(ctk.CTk):
         self.after(8000, self._poll_status)
 
     def _read_status(self) -> None:
+        # Rate-limit takes priority — surface immediately if we just hit one
+        try:
+            from zasbiz.voice.bridge import get_last_rate_limit
+
+            rl, seen_at = get_last_rate_limit()
+            if rl and seen_at > self._last_rate_limit_warning_at:
+                # Surface only if it's an actual problem (rejected overage, or limited status)
+                if (
+                    rl.get("overage_status") == "rejected"
+                    or rl.get("status") == "limited"
+                ):
+                    resets_at = rl.get("resets_at")
+                    when = ""
+                    if resets_at:
+                        from datetime import datetime
+
+                        try:
+                            when = " · resets at " + datetime.fromtimestamp(
+                                float(resets_at)
+                            ).strftime("%H:%M")
+                        except (ValueError, OSError):
+                            when = ""
+                    self._last_rate_limit_warning_at = seen_at
+                    self.after(
+                        0,
+                        lambda: self._set_status(
+                            f"⚠ Max plan rate window hit{when}", "#f87171"
+                        ),
+                    )
+                    return
+        except Exception:  # noqa: BLE001
+            pass
+
         try:
             from zasbiz.scheduler import _read_owner_pid
 
@@ -475,7 +789,55 @@ class ZasbizApp(ctk.CTk):
         self.status_label.configure(text=msg)
 
 
+def _force_kill_existing(pid: int) -> bool:
+    """Hard-kill a hung zasbiz.ui process so a fresh launch can take the lock."""
+    try:
+        import psutil
+
+        p = psutil.Process(pid)
+        log.info("--force: killing existing pid=%d (%s)", pid, p.name())
+        p.terminate()
+        try:
+            p.wait(timeout=3)
+        except psutil.TimeoutExpired:
+            p.kill()
+            p.wait(timeout=3)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not kill pid=%d: %s", pid, e)
+        return False
+
+
 def main() -> int:
+    force = "--force" in sys.argv
+    # Single-instance check — refuse to launch a second copy
+    if "--check" not in sys.argv:
+        existing = _existing_ui_alive()
+        if existing is not None:
+            if force:
+                if _force_kill_existing(existing):
+                    # Wait briefly for lock release
+                    import time as _t
+
+                    _t.sleep(0.5)
+                else:
+                    log.warning("--force given but could not terminate pid=%d", existing)
+                    return 1
+            else:
+                log.info("another zasbiz.ui is already running pid=%d — exiting", existing)
+                try:
+                    from zasbiz.notifications import notify
+
+                    notify(
+                        "Zasbiz already running",
+                        f"Existing window (pid {existing}) is in the system tray. "
+                        "Right-click tray → Open, or relaunch with --force to take over.",
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                return 0
+        _take_ui_lock()
+
     app = ZasbizApp()
     if "--check" in sys.argv:
         app.update_idletasks()
@@ -488,7 +850,10 @@ def main() -> int:
                 pass
         app.destroy()
         return 0
-    app.mainloop()
+    try:
+        app.mainloop()
+    finally:
+        _release_ui_lock()
     return 0
 
 

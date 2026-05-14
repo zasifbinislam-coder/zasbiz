@@ -128,6 +128,7 @@ class ZasbizApp(ctk.CTk):
         self._silent_streak = 0
         self._max_silent_turns = 2  # ~16-24s of silence before exit
 
+        self._last_rate_limit_warning_at: float = 0.0
         self._build_ui()
         self._build_chat_tags()
         self._setup_tray()
@@ -197,8 +198,15 @@ class ZasbizApp(ctk.CTk):
         self.lang_button.grid(row=0, column=4, padx=(0, 12), pady=12, sticky="e")
 
         ctk.CTkCheckBox(top, text="speak", variable=self._tts_enabled, width=70).grid(
-            row=0, column=5, padx=(0, 16), pady=12, sticky="e"
+            row=0, column=5, padx=(0, 8), pady=12, sticky="e"
         )
+
+        ctk.CTkButton(
+            top, text="⚙", width=36, height=28,
+            fg_color="transparent", hover_color="#1e293b",
+            font=ctk.CTkFont(size=16),
+            command=self._open_settings,
+        ).grid(row=0, column=6, padx=(0, 12), pady=12, sticky="e")
 
         # ----- chat area -----
         self.chat = ctk.CTkTextbox(
@@ -342,12 +350,46 @@ class ZasbizApp(ctk.CTk):
                 log.warning("streaming TTS feed failed: %s", e)
 
     def _end_streaming_reply(self, full: str) -> None:
-        # close the message with a trailing newline, then handle errors / finalize TTS
-        self.chat.configure(state="normal")
-        self.chat.insert("end", "\n")
-        self.chat.configure(state="disabled")
-
+        # Snap-to-markdown: delete the raw streamed text and re-insert with markdown tags
+        # so the final reply renders bold/italic/code/headings/lists properly.
         clean = full.strip()
+        is_displayable = (
+            clean
+            and not clean.startswith("[error]")
+            and not clean.startswith("Claude Code exited")
+            and clean != "[cancelled]"
+        )
+        if is_displayable:
+            try:
+                self.chat.configure(state="normal")
+                # The streamed text started right after the "[hh:mm] Zasbiz\n" header.
+                # We walk back streamed_len chars from end-1c and re-render that span
+                # through the markdown formatter so bold/italic/code/lists render properly.
+                streamed_len = sum(len(c) for c in self._stream_buffer)
+                start_offset = streamed_len
+                start_idx = self.chat.index(f"end-1c -{start_offset}c")
+                self.chat.delete(start_idx, "end-1c")
+                # Re-insert with markdown tags
+                from zasbiz.ui.markdown_render import render as md_render
+
+                for segment, tag in md_render(clean):
+                    if tag is None:
+                        self.chat.insert("end", segment)
+                    else:
+                        self.chat.insert("end", segment, tag)
+                self.chat.insert("end", "\n")
+                self.chat.see("end")
+                self.chat.configure(state="disabled")
+            except Exception as e:  # noqa: BLE001
+                # Re-render failed; fall back to just appending a newline
+                log.warning("markdown snap-render failed: %s", e)
+                self.chat.configure(state="normal")
+                self.chat.insert("end", "\n")
+                self.chat.configure(state="disabled")
+        else:
+            self.chat.configure(state="normal")
+            self.chat.insert("end", "\n")
+            self.chat.configure(state="disabled")
         if clean.startswith("[error]") or clean.startswith("Claude Code exited"):
             log.warning("stream ended in error: %s", clean[:200])
             if self._streaming_tts is not None:
@@ -665,12 +707,56 @@ class ZasbizApp(ctk.CTk):
             pass
         os._exit(0)
 
+    # ---------- settings ----------
+    def _open_settings(self) -> None:
+        try:
+            from zasbiz.ui.settings_dialog import SettingsDialog
+
+            SettingsDialog(self)
+        except Exception as e:  # noqa: BLE001
+            log.exception("could not open settings dialog")
+            self._append_role("error", "error")
+            self._append_plain(f"settings failed: {type(e).__name__}: {e}\n")
+
     # ---------- daemon status polling ----------
     def _poll_status(self) -> None:
         threading.Thread(target=self._read_status, daemon=True).start()
         self.after(8000, self._poll_status)
 
     def _read_status(self) -> None:
+        # Rate-limit takes priority — surface immediately if we just hit one
+        try:
+            from zasbiz.voice.bridge import get_last_rate_limit
+
+            rl, seen_at = get_last_rate_limit()
+            if rl and seen_at > self._last_rate_limit_warning_at:
+                # Surface only if it's an actual problem (rejected overage, or limited status)
+                if (
+                    rl.get("overage_status") == "rejected"
+                    or rl.get("status") == "limited"
+                ):
+                    resets_at = rl.get("resets_at")
+                    when = ""
+                    if resets_at:
+                        from datetime import datetime
+
+                        try:
+                            when = " · resets at " + datetime.fromtimestamp(
+                                float(resets_at)
+                            ).strftime("%H:%M")
+                        except (ValueError, OSError):
+                            when = ""
+                    self._last_rate_limit_warning_at = seen_at
+                    self.after(
+                        0,
+                        lambda: self._set_status(
+                            f"⚠ Max plan rate window hit{when}", "#f87171"
+                        ),
+                    )
+                    return
+        except Exception:  # noqa: BLE001
+            pass
+
         try:
             from zasbiz.scheduler import _read_owner_pid
 
@@ -703,24 +789,53 @@ class ZasbizApp(ctk.CTk):
         self.status_label.configure(text=msg)
 
 
+def _force_kill_existing(pid: int) -> bool:
+    """Hard-kill a hung zasbiz.ui process so a fresh launch can take the lock."""
+    try:
+        import psutil
+
+        p = psutil.Process(pid)
+        log.info("--force: killing existing pid=%d (%s)", pid, p.name())
+        p.terminate()
+        try:
+            p.wait(timeout=3)
+        except psutil.TimeoutExpired:
+            p.kill()
+            p.wait(timeout=3)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not kill pid=%d: %s", pid, e)
+        return False
+
+
 def main() -> int:
+    force = "--force" in sys.argv
     # Single-instance check — refuse to launch a second copy
     if "--check" not in sys.argv:
         existing = _existing_ui_alive()
         if existing is not None:
-            log.info("another zasbiz.ui is already running pid=%d — exiting", existing)
-            # Brief toast so Sir knows why nothing happened
-            try:
-                from zasbiz.notifications import notify
+            if force:
+                if _force_kill_existing(existing):
+                    # Wait briefly for lock release
+                    import time as _t
 
-                notify(
-                    "Zasbiz already running",
-                    f"Existing window (pid {existing}) is in the system tray. "
-                    "Right-click the tray icon or open it from there.",
-                )
-            except Exception:  # noqa: BLE001
-                pass
-            return 0
+                    _t.sleep(0.5)
+                else:
+                    log.warning("--force given but could not terminate pid=%d", existing)
+                    return 1
+            else:
+                log.info("another zasbiz.ui is already running pid=%d — exiting", existing)
+                try:
+                    from zasbiz.notifications import notify
+
+                    notify(
+                        "Zasbiz already running",
+                        f"Existing window (pid {existing}) is in the system tray. "
+                        "Right-click tray → Open, or relaunch with --force to take over.",
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                return 0
         _take_ui_lock()
 
     app = ZasbizApp()

@@ -131,6 +131,51 @@ def ask_claude(prompt: str, *, continue_last: bool = False, timeout_s: int = 120
     return result.stdout.strip()
 
 
+def _extract_rate_limit(evt: dict) -> dict | None:
+    """Pull rate-limit info out of a stream event if present.
+
+    Claude Code's stream-json emits events like:
+      {"type":"rate_limit_event","rate_limit_info":{
+         "status":"allowed"|"limited","resetsAt":<unix>,
+         "rateLimitType":"five_hour","overageStatus":"rejected"|"allowed",...}}
+    We only care about transitions to a degraded state.
+    """
+    if not isinstance(evt, dict):
+        return None
+    if evt.get("type") != "rate_limit_event":
+        return None
+    info = evt.get("rate_limit_info") or {}
+    return {
+        "status": info.get("status"),
+        "resets_at": info.get("resetsAt"),
+        "type": info.get("rateLimitType"),
+        "overage_status": info.get("overageStatus"),
+        "overage_disabled_reason": info.get("overageDisabledReason"),
+    }
+
+
+# Module-level rate-limit observation, accessible to UI without callback plumbing.
+_LAST_RATE_LIMIT: dict | None = None
+_LAST_RATE_LIMIT_SEEN_AT: float = 0.0
+
+
+def get_last_rate_limit() -> tuple[dict | None, float]:
+    """Return (info, seen_at_epoch) for the most recent rate_limit_event observed.
+
+    UI polls this to show a banner when claude is hitting limits.
+    """
+    return _LAST_RATE_LIMIT, _LAST_RATE_LIMIT_SEEN_AT
+
+
+def _record_rate_limit(info: dict) -> None:
+    global _LAST_RATE_LIMIT, _LAST_RATE_LIMIT_SEEN_AT
+    import time as _t
+
+    _LAST_RATE_LIMIT = info
+    _LAST_RATE_LIMIT_SEEN_AT = _t.time()
+    log.info("rate-limit event: %s", info)
+
+
 def _extract_text(evt: dict) -> tuple[str | None, bool]:
     """Pull text out of one streaming event.
 
@@ -288,6 +333,11 @@ def ask_claude_stream(
                 evt = json.loads(line)
             except json.JSONDecodeError:
                 continue
+
+            # Also watch for rate-limit events so the UI can surface them
+            rl = _extract_rate_limit(evt)
+            if rl is not None:
+                _record_rate_limit(rl)
 
             text, is_partial = _extract_text(evt)
             if not text:

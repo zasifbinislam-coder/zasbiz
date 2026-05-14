@@ -3,7 +3,7 @@
 ; Output: dist\Zasbiz-Setup.exe
 
 #define MyAppName "Zasbiz"
-#define MyAppVersion "0.8.0"
+#define MyAppVersion "0.8.8"
 #define MyAppPublisher "Sir"
 #define MyAppURL "https://github.com/"
 #define MyAppExeName "Zasbiz.bat"
