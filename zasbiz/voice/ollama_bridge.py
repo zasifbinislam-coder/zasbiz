@@ -28,6 +28,16 @@ import re
 import urllib.error
 import urllib.request
 
+# Load .env BEFORE reading env vars, so this module works standalone (e.g. from
+# test scripts) without relying on zasbiz.config having been imported first.
+try:
+    from dotenv import load_dotenv
+
+    _proj_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    load_dotenv(os.path.join(_proj_root, ".env"))
+except ImportError:
+    pass
+
 log = logging.getLogger("zasbiz.voice.ollama")
 
 OLLAMA_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
@@ -35,6 +45,11 @@ OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2:3b")
 ROUTING_ENABLED = os.environ.get("ZASBIZ_USE_OLLAMA_ROUTING", "").lower() in (
     "true", "1", "yes",
 )
+
+# First call to a freshly-pulled model needs to load it into VRAM — ~15-30s
+# cold start. After that, calls are sub-second. We track whether we've made a
+# successful call yet to use a generous timeout the first time only.
+_warmed_up = False
 
 # Words/patterns that indicate the prompt NEEDS Zasbiz MCP tools — route to claude -p.
 # Anything not matching these heuristics CAN be answered by local LLM if routing is on.
@@ -83,6 +98,10 @@ def should_route_local(prompt: str) -> bool:
 
 def ask_local(prompt: str, *, system: str | None = None, timeout_s: int = 30) -> str:
     """Single-shot prompt to local Ollama. Returns the text reply or empty on failure."""
+    global _warmed_up
+    if not _warmed_up:
+        timeout_s = max(timeout_s, 90)  # cold start needs ~30s to load model into VRAM
+
     body: dict = {
         "model": OLLAMA_MODEL,
         "prompt": prompt,
@@ -100,6 +119,7 @@ def ask_local(prompt: str, *, system: str | None = None, timeout_s: int = 30) ->
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as r:
             payload = json.loads(r.read())
+            _warmed_up = True
             return payload.get("response", "").strip()
     except (urllib.error.URLError, OSError, json.JSONDecodeError, TimeoutError) as e:
         log.warning("ollama call failed: %s", e)
@@ -125,6 +145,10 @@ def stream_local(prompt: str, on_chunk, *, system: str | None = None, timeout_s:
         data=data,
         headers={"Content-Type": "application/json"},
     )
+    global _warmed_up
+    if not _warmed_up:
+        timeout_s = max(timeout_s, 90)  # cold start needs ~30s
+
     accumulated: list[str] = []
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as r:
@@ -145,6 +169,7 @@ def stream_local(prompt: str, on_chunk, *, system: str | None = None, timeout_s:
                         log.exception("on_chunk raised")
                 if evt.get("done"):
                     break
+        _warmed_up = True
     except (urllib.error.URLError, OSError, TimeoutError) as e:
         log.warning("ollama stream failed: %s", e)
     return "".join(accumulated).strip()
