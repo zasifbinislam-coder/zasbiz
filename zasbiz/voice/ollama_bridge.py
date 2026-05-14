@@ -87,6 +87,11 @@ def should_route_local(prompt: str) -> bool:
     """
     if not ROUTING_ENABLED or not is_available():
         return False
+    # Non-ASCII (Bengali, Hindi, Arabic, CJK, etc.) → claude. The small local
+    # models (llama3.2:3b, qwen2.5:3b) hallucinate badly outside English. Until
+    # Sir pulls a stronger multilingual model, keep non-English on Claude.
+    if any(ord(c) > 127 for c in prompt):
+        return False
     # Anything with tool-words → claude
     if _NEEDS_CLAUDE.search(prompt):
         return False

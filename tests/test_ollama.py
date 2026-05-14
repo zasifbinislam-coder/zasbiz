@@ -52,3 +52,18 @@ def test_routing_disabled_always_returns_false():
     assert not ollama_bridge.should_route_local("what is 2+2")
     # Restore
     ollama_bridge.ROUTING_ENABLED = True
+
+
+def test_non_english_routes_to_claude():
+    """Llama 3.2 3B hallucinates badly in Bengali / non-Latin scripts — must use Claude."""
+    non_english_prompts = [
+        "কেমন আছো",                    # Bengali
+        "মানে এটার মানে কি",            # Bengali
+        "नमस्ते कैसे हो",                # Hindi
+        "你好吗",                       # Chinese
+        "مرحبا كيف حالك",              # Arabic
+        "Hello kemon acho?",            # Mixed (Banglish but with non-ASCII apostrophe? all ASCII actually — caught by simpler rule)
+    ]
+    for p in non_english_prompts:
+        if any(ord(c) > 127 for c in p):
+            assert not ollama_bridge.should_route_local(p), f"non-ASCII should route to claude: {p!r}"
