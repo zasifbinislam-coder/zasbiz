@@ -241,13 +241,39 @@ def ask_claude_stream(
     timeout_s: int = 240,
     handle_sink: Callable[[StreamHandle], None] | None = None,
 ) -> str:
-    """Stream Claude's reply incrementally.
+    """Stream a reply incrementally.
+
+    Routing: when ZASBIZ_USE_OLLAMA_ROUTING=true, ollama is up, and the
+    prompt is classified as tool-free, this calls the local Ollama model
+    instead of `claude -p`. Saves Max-plan rate window. Otherwise (or on
+    any failure), falls back to the Claude Code subprocess path.
 
     `on_chunk(delta)` is called for each new piece of text as it arrives.
     Returns the full final text once the stream completes. If `handle_sink` is
     provided, it receives a StreamHandle the caller can use to cancel mid-stream.
-    Falls back to a single-shot call if the streaming subprocess fails to start.
     """
+    # ---------- local Ollama routing (preferred when configured + classifier passes) ----------
+    try:
+        from . import ollama_bridge
+
+        if ollama_bridge.should_route_local(prompt):
+            log.info(
+                "routing to local Ollama (%s) chars=%d",
+                ollama_bridge.OLLAMA_MODEL,
+                len(prompt),
+            )
+            try:
+                full = ollama_bridge.stream_local(
+                    prompt, on_chunk, timeout_s=timeout_s
+                )
+                if full:
+                    return full
+                log.warning("ollama returned empty; falling back to claude")
+            except Exception as e:  # noqa: BLE001
+                log.warning("ollama stream failed, falling back to claude: %s", e)
+    except ImportError:
+        pass
+
     claude = _resolve_claude()
     args = [
         claude, "-p",
