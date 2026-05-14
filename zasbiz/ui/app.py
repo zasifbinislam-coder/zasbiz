@@ -162,51 +162,61 @@ class ZasbizApp(ctk.CTk):
 
     # ---------- UI scaffolding ----------
     def _build_ui(self) -> None:
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=1)  # chat row stretches
         self.grid_columnconfigure(0, weight=1)
 
-        # ----- top bar -----
-        top = ctk.CTkFrame(self, height=56, corner_radius=0, fg_color=("#1f2933", "#0d1117"))
-        top.grid(row=0, column=0, sticky="ew")
-        top.grid_columnconfigure(1, weight=1)
+        # ----- big hero header (animated orb + greeting) -----
+        hero = ctk.CTkFrame(self, height=140, corner_radius=0, fg_color=("#0a0f1c", "#0a0f1c"))
+        hero.grid(row=0, column=0, sticky="ew")
+        hero.grid_columnconfigure(1, weight=1)
 
-        title = ctk.CTkLabel(
-            top, text="ZASBIZ", font=ctk.CTkFont(size=20, weight="bold"),
+        # The orb
+        from zasbiz.ui.orb import ZasbizOrb
+
+        self.orb = ZasbizOrb(hero, size=110, bg="#0a0f1c")
+        self.orb.grid(row=0, column=0, rowspan=2, padx=(28, 18), pady=12)
+
+        ctk.CTkLabel(
+            hero, text="ZASBIZ", font=ctk.CTkFont(size=28, weight="bold"),
             text_color="#7dd3fc",
-        )
-        title.grid(row=0, column=0, padx=(20, 8), pady=12, sticky="w")
+        ).grid(row=0, column=1, padx=0, pady=(20, 0), sticky="sw")
 
-        subtitle = ctk.CTkLabel(
-            top, text=f"  •  {USER_NAME}'s personal AI",
-            font=ctk.CTkFont(size=12), text_color="#94a3b8",
-        )
-        subtitle.grid(row=0, column=1, padx=0, pady=12, sticky="w")
+        ctk.CTkLabel(
+            hero, text=f"{USER_NAME}'s personal AI  ·  always here",
+            font=ctk.CTkFont(size=13), text_color="#64748b",
+        ).grid(row=1, column=1, padx=0, pady=(0, 20), sticky="nw")
 
-        self.status_dot = ctk.CTkLabel(top, text="●", text_color="#facc15", font=ctk.CTkFont(size=18))
-        self.status_dot.grid(row=0, column=2, padx=(0, 4), pady=12, sticky="e")
+        # ----- top bar (status / lang / speak / settings) -----
+        top = ctk.CTkFrame(self, height=44, corner_radius=0, fg_color=("#0d1117", "#0d1117"))
+        top.grid(row=1, column=0, sticky="ew")
+        top.grid_columnconfigure(0, weight=1)
+
+        self.status_dot = ctk.CTkLabel(top, text="●", text_color="#facc15", font=ctk.CTkFont(size=16))
+        self.status_dot.grid(row=0, column=1, padx=(0, 4), pady=10, sticky="e")
 
         self.status_label = ctk.CTkLabel(
-            top, text="connecting…", font=ctk.CTkFont(size=12), text_color="#cbd5e1",
+            top, text="connecting…", font=ctk.CTkFont(size=11), text_color="#94a3b8",
         )
-        self.status_label.grid(row=0, column=3, padx=(0, 16), pady=12, sticky="e")
+        self.status_label.grid(row=0, column=2, padx=(0, 16), pady=10, sticky="e")
 
         self.lang_button = ctk.CTkSegmentedButton(
-            top, values=["en", "bn"], width=110,
+            top, values=["en", "bn"], width=100, height=26,
             command=self._on_lang_change,
         )
         self.lang_button.set(self._language)
-        self.lang_button.grid(row=0, column=4, padx=(0, 12), pady=12, sticky="e")
+        self.lang_button.grid(row=0, column=3, padx=(0, 10), pady=10, sticky="e")
 
-        ctk.CTkCheckBox(top, text="speak", variable=self._tts_enabled, width=70).grid(
-            row=0, column=5, padx=(0, 8), pady=12, sticky="e"
+        ctk.CTkCheckBox(top, text="speak", variable=self._tts_enabled, width=66).grid(
+            row=0, column=4, padx=(0, 8), pady=10, sticky="e"
         )
 
         ctk.CTkButton(
-            top, text="⚙", width=36, height=28,
-            fg_color="transparent", hover_color="#1e293b",
+            top, text="⚙", width=40, height=32,
+            fg_color="#1e293b", hover_color="#334155",
             font=ctk.CTkFont(size=16),
+            corner_radius=8,
             command=self._open_settings,
-        ).grid(row=0, column=6, padx=(0, 12), pady=12, sticky="e")
+        ).grid(row=0, column=5, padx=(0, 16), pady=8, sticky="e")
 
         # ----- chat area -----
         self.chat = ctk.CTkTextbox(
@@ -214,12 +224,31 @@ class ZasbizApp(ctk.CTk):
             fg_color=("#0f172a", "#0a0f1c"), text_color="#e2e8f0",
             corner_radius=0,
         )
-        self.chat.grid(row=1, column=0, sticky="nsew", padx=0, pady=0)
+        self.chat.grid(row=2, column=0, sticky="nsew", padx=0, pady=0)
         self.chat.configure(state="disabled")
+
+        # ----- quick-action chips (Bengali suggestions, one click sends) -----
+        chips = ctk.CTkFrame(self, height=40, corner_radius=0, fg_color=("#0a0f1c", "#0a0f1c"))
+        chips.grid(row=3, column=0, sticky="ew")
+        chip_specs = [
+            ("⏰ Akhon koyta baje", "akhon koyta baje"),
+            ("📊 System status", "amar system status ki"),
+            ("🌤 Weather", "ajke Dhakar weather kemon"),
+            ("📋 Today's reminders", "ajke amar ki ki reminder ase"),
+            ("🎵 Play song", "akta gaan play koro"),
+        ]
+        for i, (label, prompt) in enumerate(chip_specs):
+            ctk.CTkButton(
+                chips, text=label, height=28,
+                font=ctk.CTkFont(size=11),
+                fg_color="#1e293b", hover_color="#334155",
+                text_color="#cbd5e1", corner_radius=14,
+                command=lambda p=prompt: self._send_quick(p),
+            ).grid(row=0, column=i, padx=(16 if i == 0 else 6, 6), pady=6, sticky="w")
 
         # ----- bottom: input + send + mic -----
         bottom = ctk.CTkFrame(self, height=80, corner_radius=0, fg_color=("#111827", "#0d1117"))
-        bottom.grid(row=2, column=0, sticky="ew")
+        bottom.grid(row=4, column=0, sticky="ew")
         bottom.grid_columnconfigure(0, weight=1)
 
         self.input_box = ctk.CTkTextbox(
@@ -293,6 +322,28 @@ class ZasbizApp(ctk.CTk):
         self.send_button.configure(state="disabled" if busy else "normal")
         if status:
             self.status_label.configure(text=status)
+        # Drive the orb based on app state
+        if hasattr(self, "orb"):
+            if self._recording:
+                self.orb.set_state("listening")
+            elif busy:
+                # Streaming reply in progress — speaking if TTS active else thinking
+                if self._streaming_tts is not None and not getattr(
+                    self._streaming_tts, "is_finished", True
+                ):
+                    self.orb.set_state("speaking")
+                else:
+                    self.orb.set_state("thinking")
+            else:
+                self.orb.set_state("idle")
+
+    def _send_quick(self, prompt: str) -> None:
+        """Quick-action chip click: drop prompt into input and send immediately."""
+        if self._busy:
+            return
+        self.input_box.delete("1.0", "end")
+        self.input_box.insert("1.0", prompt)
+        self._on_send_click()
 
     # ---------- input handlers ----------
     def _on_return_key(self, event):  # noqa: ARG002
