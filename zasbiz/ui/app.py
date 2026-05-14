@@ -730,10 +730,14 @@ class ZasbizApp(ctk.CTk):
 
             rl, seen_at = get_last_rate_limit()
             if rl and seen_at > self._last_rate_limit_warning_at:
-                # Surface only if it's an actual problem (rejected overage, or limited status)
+                # Surface if rate limit is hit, regardless of which field signals it.
+                # Claude Code emits at least three variants we've seen in the wild:
+                #   status=allowed, overage_status=rejected   → about to hit
+                #   status=limited                            → window exhausted
+                #   status=rejected                           → hard reject mid-stream
                 if (
-                    rl.get("overage_status") == "rejected"
-                    or rl.get("status") == "limited"
+                    rl.get("status") in ("limited", "rejected")
+                    or rl.get("overage_status") == "rejected"
                 ):
                     resets_at = rl.get("resets_at")
                     when = ""
