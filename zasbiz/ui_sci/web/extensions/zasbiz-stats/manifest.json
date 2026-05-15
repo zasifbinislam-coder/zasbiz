@@ -1,0 +1,9 @@
+{
+  "id": "zasbiz-stats",
+  "name": "Code Stats",
+  "version": "1.0.0",
+  "description": "Live line + character counts for the active editor file.",
+  "author": "Zasbiz core",
+  "entry": "index.js",
+  "icon": "📊"
+}

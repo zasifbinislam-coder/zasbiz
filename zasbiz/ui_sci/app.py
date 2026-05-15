@@ -316,6 +316,27 @@ class Api:
             log.exception("ide_write_file failed")
             return {"ok": False, "error": str(e)}
 
+    # ---------- Extension system ----------
+    def ext_list_builtin(self) -> dict:
+        """Scan web/extensions/ for manifest.json files and return their metadata."""
+        ext_root = WEB_DIR / "extensions"
+        out = []
+        if ext_root.exists():
+            for d in sorted(ext_root.iterdir()):
+                if not d.is_dir():
+                    continue
+                mf = d / "manifest.json"
+                if not mf.exists():
+                    continue
+                try:
+                    data = json.loads(mf.read_text(encoding="utf-8"))
+                    data["__dir"] = d.name
+                    data["__url"] = f"extensions/{d.name}/"
+                    out.append(data)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("bad manifest %s: %s", mf, e)
+        return {"ok": True, "extensions": out}
+
     def toggle_ollama(self, on: bool) -> dict:
         """Enable/disable local Ollama routing for English chat."""
         try:
