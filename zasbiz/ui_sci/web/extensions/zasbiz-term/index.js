@@ -163,9 +163,22 @@ export default async function activate(zasbiz) {
       running = false;
       const colour = code === 0 ? '\x1b[32m' : '\x1b[31m';
       term.write(`\r\n${colour}[exit ${code}]\x1b[0m`);
-      $('zterm_label').classList.remove('zterm-running');
-      $('zterm_label').textContent = '// TERMINAL · POWERSHELL';
+      document.getElementById('zterm_label').classList.remove('zterm-running');
+      document.getElementById('zterm_label').textContent = '// TERMINAL · POWERSHELL';
       writePrompt();
+    },
+    // Open the panel + run a command from outside the terminal (used by F5).
+    async runExternal(cmd) {
+      if (!panel.classList.contains('show')) {
+        panel.classList.add('show');
+        setTimeout(() => { fit && fit.fit(); }, 50);
+      }
+      if (running) {
+        term.write(`\r\n\x1b[33m[busy — finish or kill current command first]\x1b[0m\r\n`);
+        return;
+      }
+      term.write(`\x1b[36m${cmd}\x1b[0m`);
+      await runCommand(cmd);
     },
   };
 

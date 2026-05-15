@@ -370,6 +370,94 @@ class Api:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
 
+    _IDE_FORBID_DELETE = {".git", ".venv", ".env", ".zasbiz_memory.db", "node_modules"}
+
+    def ide_create_file(self, rel: str) -> dict:
+        target = self._ide_resolve(rel)
+        if target is None:
+            return {"ok": False, "error": "path escapes workspace"}
+        if target.exists():
+            return {"ok": False, "error": "already exists"}
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch()
+            log.info("ide_create_file %s", rel)
+            return {"ok": True, "rel": rel}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    def ide_create_folder(self, rel: str) -> dict:
+        target = self._ide_resolve(rel)
+        if target is None:
+            return {"ok": False, "error": "path escapes workspace"}
+        if target.exists():
+            return {"ok": False, "error": "already exists"}
+        try:
+            target.mkdir(parents=True, exist_ok=False)
+            log.info("ide_create_folder %s", rel)
+            return {"ok": True, "rel": rel}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    def ide_rename(self, rel: str, new_name: str) -> dict:
+        target = self._ide_resolve(rel)
+        if target is None or not target.exists():
+            return {"ok": False, "error": "source not found"}
+        new_name = (new_name or "").strip().strip("/\\")
+        if not new_name or any(c in new_name for c in '<>:"|?*'):
+            return {"ok": False, "error": "invalid name"}
+        new_target = target.parent / new_name
+        if new_target.exists():
+            return {"ok": False, "error": "target exists"}
+        try:
+            target.rename(new_target)
+            new_rel = str(new_target.relative_to(self._IDE_ROOT)).replace("\\", "/")
+            log.info("ide_rename %s -> %s", rel, new_rel)
+            return {"ok": True, "rel": new_rel}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    def ide_delete(self, rel: str) -> dict:
+        import shutil
+
+        target = self._ide_resolve(rel)
+        if target is None or not target.exists():
+            return {"ok": False, "error": "not found"}
+        if target == self._IDE_ROOT.resolve():
+            return {"ok": False, "error": "refuse to delete workspace root"}
+        if target.name in self._IDE_FORBID_DELETE:
+            return {"ok": False, "error": f"refuse to delete protected path: {target.name}"}
+        # also forbid anything under .git or .venv
+        try:
+            parts = target.relative_to(self._IDE_ROOT).parts
+            if any(p in self._IDE_FORBID_DELETE for p in parts):
+                return {"ok": False, "error": "refuse to delete inside protected path"}
+        except ValueError:
+            return {"ok": False, "error": "outside workspace"}
+        try:
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+            log.info("ide_delete %s", rel)
+            return {"ok": True}
+        except Exception as e:  # noqa: BLE001
+            log.exception("ide_delete failed")
+            return {"ok": False, "error": str(e)}
+
+    def ide_reveal(self, rel: str) -> dict:
+        import subprocess
+
+        target = self._ide_resolve(rel)
+        if target is None or not target.exists():
+            return {"ok": False, "error": "not found"}
+        try:
+            # /select highlights the item in Explorer
+            subprocess.Popen(["explorer.exe", "/select,", str(target)])
+            return {"ok": True}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
     def ide_write_file(self, rel: str, content: str) -> dict:
         target = self._ide_resolve(rel)
         if target is None:

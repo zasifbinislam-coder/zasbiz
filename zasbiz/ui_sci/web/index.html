@@ -431,6 +431,49 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
 .tree-children { padding-left: 14px; border-left: 1px dashed rgba(0,212,255,0.12); margin-left: 8px; }
 .tree-children.collapsed { display: none; }
 
+/* New-file flash highlight */
+.tree-node.just-added {
+  animation: justAdded 2s ease-out;
+}
+@keyframes justAdded {
+  0%, 30% { background: rgba(0,255,157,0.35); box-shadow: 0 0 16px rgba(0,255,157,0.55); }
+  100%    { background: transparent; box-shadow: none; }
+}
+
+/* Inline rename input */
+.tree-rename {
+  flex: 1; background: rgba(0,212,255,0.12);
+  border: 1px solid #00d4ff; border-radius: 3px;
+  color: #fff; font-family: 'Rajdhani', sans-serif; font-size: 13px;
+  padding: 1px 4px; outline: none; min-width: 0;
+}
+
+/* Context menu */
+#ide-ctxmenu {
+  position: fixed; z-index: 6000; display: none;
+  min-width: 200px;
+  background: rgba(2, 12, 24, 0.98);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(0,212,255,0.4);
+  border-radius: 6px;
+  box-shadow: 0 8px 30px rgba(0,212,255,0.3);
+  padding: 4px;
+  font-family: 'Rajdhani', sans-serif;
+}
+#ide-ctxmenu.show { display: block; animation: ctxmIn 0.12s ease-out; }
+@keyframes ctxmIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.ctxm-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 12px; cursor: pointer; color: #d0e7f5;
+  font-size: 13px; border-radius: 4px; user-select: none;
+}
+.ctxm-item:hover { background: rgba(0,212,255,0.18); color: #fff; }
+.ctxm-item.danger { color: #ff8095; }
+.ctxm-item.danger:hover { background: rgba(255,56,96,0.18); color: #fff; }
+.ctxm-item .ico { width: 18px; opacity: 0.85; }
+.ctxm-item .kbd { margin-left: auto; font-family: 'Share Tech Mono', monospace; font-size: 10px; color: #7fa8c4; }
+.ctxm-sep { height: 1px; background: rgba(0,212,255,0.18); margin: 4px 0; }
+
 /* Tab bar */
 .ide-editor .tab-bar {
   display: flex; align-items: stretch; gap: 2px;
@@ -569,6 +612,18 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
 </style>
 </head>
 <body>
+
+<!-- ============== TREE CONTEXT MENU ============== -->
+<div id="ide-ctxmenu">
+  <div class="ctxm-item" id="ctxm_newfile"   data-need="dir"><span class="ico">📄</span>New File…</div>
+  <div class="ctxm-item" id="ctxm_newfolder" data-need="dir"><span class="ico">📁</span>New Folder…</div>
+  <div class="ctxm-sep"  data-need="any"></div>
+  <div class="ctxm-item" id="ctxm_rename"    data-need="any"><span class="ico">✎</span>Rename</div>
+  <div class="ctxm-item danger" id="ctxm_delete" data-need="any"><span class="ico">🗑</span>Delete<span class="kbd">Del</span></div>
+  <div class="ctxm-sep"  data-need="any"></div>
+  <div class="ctxm-item" id="ctxm_copypath"  data-need="any"><span class="ico">📋</span>Copy path</div>
+  <div class="ctxm-item" id="ctxm_reveal"    data-need="any"><span class="ico">🔍</span>Reveal in Explorer</div>
+</div>
 
 <!-- ============== BOOT SEQUENCE ============== -->
 <div id="bootscreen">
@@ -719,7 +774,7 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
     </div>
 
     <div style="text-align: center; font-size: 9px; color: #4f7290; letter-spacing: 2.5px;">
-      ZASBIZ V0.8.24 · LOCAL EXECUTION
+      ZASBIZ V0.8.25 · LOCAL EXECUTION
     </div>
   </aside>
 
@@ -1176,23 +1231,37 @@ const IDE = {
     await this.loadDir('', $('ide_tree_scroll'));
   },
 
-  async refreshTree() {
+  async refreshTree(highlight = null) {
     // Re-read the root and any folder that was already expanded, preserving open state.
     const expanded = new Set();
     document.querySelectorAll('.tree-children:not(.collapsed)').forEach(c => {
       const parent = c.previousElementSibling;
       if (parent && parent.dataset && parent.dataset.rel) expanded.add(parent.dataset.rel);
     });
+    // Diff: capture rels currently shown so we can detect newcomers
+    const before = new Set();
+    document.querySelectorAll('.tree-node').forEach(n => { if (n.dataset.rel) before.add(n.dataset.rel); });
+
+    this._highlightOnLoad = new Set(Array.isArray(highlight) ? highlight : []);
     await this.loadDir('', $('ide_tree_scroll'));
     // Re-expand previously open folders
     for (const rel of expanded) {
       const node = document.querySelector(`.tree-node[data-rel="${CSS.escape(rel)}"]`);
-      if (node) node.click();  // triggers lazy-load + open
+      if (node && node.dataset.dir === '1') node.click();
     }
     if (this.activePath) {
       const n = document.querySelector(`.tree-node[data-rel="${CSS.escape(this.activePath)}"]`);
       if (n) n.classList.add('active');
     }
+    // Auto-flash any new rels that weren't there before
+    document.querySelectorAll('.tree-node').forEach(n => {
+      if (!n.dataset.rel) return;
+      if (!before.has(n.dataset.rel) || this._highlightOnLoad.has(n.dataset.rel)) {
+        n.classList.add('just-added');
+        setTimeout(() => n.classList.remove('just-added'), 2000);
+      }
+    });
+    this._highlightOnLoad = null;
     logActivity('Tree refreshed');
   },
 
@@ -1207,6 +1276,7 @@ const IDE = {
       node.dataset.dir = e.dir ? '1' : '0';
       node.innerHTML = `<span class="twig">${e.dir ? '▶' : ' '}</span><span class="ico">${e.dir ? '📁' : '📄'}</span><span class="label">${e.name}</span>`;
       container.appendChild(node);
+      if (window._wireNodeContext) window._wireNodeContext(node, e.rel, e.dir, e.name);
       if (e.dir) {
         const kids = document.createElement('div');
         kids.className = 'tree-children collapsed';
@@ -1526,6 +1596,169 @@ $('ide_input').addEventListener('keydown', e => {
 
 // Manual tree refresh
 $('tree_refresh').addEventListener('click', () => IDE.refreshTree());
+
+// =====================================================================
+// ============== TREE CONTEXT MENU + F5 RUN ==========================
+// =====================================================================
+const CTXM = {
+  el: null,
+  target: null,   // { rel, dir, name } | null = root
+  showFor(target, x, y) {
+    this.target = target;
+    const el = $('ide-ctxmenu');
+    const isDir = !target || target.dir;
+    el.querySelectorAll('[data-need]').forEach(item => {
+      const need = item.dataset.need;
+      const show = (need === 'dir' && isDir) ||
+                   (need === 'file' && target && !target.dir) ||
+                   (need === 'any' && target) ||
+                   (need === 'root');
+      item.style.display = show ? '' : 'none';
+    });
+    el.classList.add('show');
+    // Position with viewport clamp
+    el.style.left = '0px'; el.style.top = '0px';
+    const w = el.offsetWidth, h = el.offsetHeight;
+    el.style.left = Math.min(window.innerWidth - w - 4, x) + 'px';
+    el.style.top  = Math.min(window.innerHeight - h - 4, y) + 'px';
+  },
+  hide() { $('ide-ctxmenu').classList.remove('show'); },
+};
+
+// Attach context-menu handlers to a single tree node
+function wireNodeContext(node, rel, isDir, name) {
+  node.addEventListener('contextmenu', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    CTXM.showFor({ rel, dir: isDir, name }, e.clientX, e.clientY);
+  });
+}
+
+// Right-click on empty tree area = root context
+$('ide_tree_scroll').addEventListener('contextmenu', (e) => {
+  if (e.target.closest('.tree-node')) return;
+  e.preventDefault();
+  CTXM.showFor(null, e.clientX, e.clientY);
+});
+
+// Global click hides menu
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('#ide-ctxmenu')) CTXM.hide();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') CTXM.hide(); });
+
+// Action helpers
+async function _refreshAndFlash(newRel) {
+  await IDE.refreshTree([newRel]);
+}
+
+async function ctxmNewFile() {
+  const baseRel = CTXM.target && CTXM.target.dir ? CTXM.target.rel : '';
+  CTXM.hide();
+  const name = prompt('New file name (e.g. notes.md, src/util.py):');
+  if (!name || !name.trim()) return;
+  const rel = baseRel ? (baseRel + '/' + name.trim()) : name.trim();
+  const r = await window.pywebview.api.ide_create_file(rel);
+  if (!r.ok) { alert('Create failed: ' + r.error); return; }
+  await _refreshAndFlash(r.rel);
+  IDE.openFile(r.rel);
+}
+async function ctxmNewFolder() {
+  const baseRel = CTXM.target && CTXM.target.dir ? CTXM.target.rel : '';
+  CTXM.hide();
+  const name = prompt('New folder name:');
+  if (!name || !name.trim()) return;
+  const rel = baseRel ? (baseRel + '/' + name.trim()) : name.trim();
+  const r = await window.pywebview.api.ide_create_folder(rel);
+  if (!r.ok) { alert('Create failed: ' + r.error); return; }
+  await _refreshAndFlash(r.rel);
+}
+async function ctxmRename() {
+  if (!CTXM.target) return;
+  const t = CTXM.target;
+  CTXM.hide();
+  const newName = prompt('Rename to:', t.name);
+  if (!newName || newName === t.name) return;
+  const r = await window.pywebview.api.ide_rename(t.rel, newName.trim());
+  if (!r.ok) { alert('Rename failed: ' + r.error); return; }
+  // If a file in the editor was renamed, update its tab
+  const open = IDE.openFiles.get(t.rel);
+  if (open) {
+    IDE.openFiles.delete(t.rel);
+    IDE.openFiles.set(r.rel, open);
+    if (IDE.activePath === t.rel) IDE.activePath = r.rel;
+    IDE.renderTabs(); IDE.updateStatus();
+  }
+  await IDE.refreshTree([r.rel]);
+}
+async function ctxmDelete() {
+  if (!CTXM.target) return;
+  const t = CTXM.target;
+  CTXM.hide();
+  if (!confirm('Delete ' + t.rel + (t.dir ? ' (and everything inside)?' : '?'))) return;
+  const r = await window.pywebview.api.ide_delete(t.rel);
+  if (!r.ok) { alert('Delete failed: ' + r.error); return; }
+  // Close any open tab for the deleted path
+  if (IDE.openFiles.has(t.rel)) IDE.closeTab(t.rel);
+  await IDE.refreshTree();
+}
+async function ctxmReveal() {
+  if (!CTXM.target) return;
+  await window.pywebview.api.ide_reveal(CTXM.target.rel);
+  CTXM.hide();
+}
+async function ctxmCopyPath() {
+  if (!CTXM.target) return;
+  try { await navigator.clipboard.writeText(CTXM.target.rel); } catch(e) {}
+  CTXM.hide();
+}
+
+// =====================================================================
+// ============== F5 = RUN CURRENT FILE ===============================
+// =====================================================================
+const RUNNERS = {
+  py:   (f) => `python "${f}"`,
+  js:   (f) => `node "${f}"`,
+  mjs:  (f) => `node "${f}"`,
+  cjs:  (f) => `node "${f}"`,
+  ts:   (f) => `npx tsx "${f}"`,
+  html: (f) => `Start-Process "${f}"`,
+  htm:  (f) => `Start-Process "${f}"`,
+  md:   (f) => `Start-Process "${f}"`,
+  ps1:  (f) => `powershell -ExecutionPolicy Bypass -File "${f}"`,
+  rb:   (f) => `ruby "${f}"`,
+  go:   (f) => `go run "${f}"`,
+  rs:   (f) => `rustc "${f}" -o _zb_out && ./_zb_out`,
+  sh:   (f) => `bash "${f}"`,
+};
+function runCurrentFile() {
+  if (!IDE.activePath) { logActivity('F5: no file open'); return; }
+  const f = IDE.openFiles.get(IDE.activePath);
+  if (f && f.dirty) { IDE.saveActive(); }
+  const ext = IDE.activePath.split('.').pop().toLowerCase();
+  const make = RUNNERS[ext];
+  if (!make) { logActivity('F5: no runner for .' + ext); return; }
+  const cmd = make(IDE.activePath.replace(/\//g, '\\'));
+  if (window.zasbiz_term && window.zasbiz_term.runExternal) {
+    window.zasbiz_term.runExternal(cmd);
+  } else {
+    logActivity('Terminal not loaded yet — open IDE then EXT tab to activate');
+  }
+}
+document.addEventListener('keydown', (e) => {
+  if (!document.body.classList.contains('mode-ide')) return;
+  if (e.key === 'F5') { e.preventDefault(); runCurrentFile(); }
+});
+
+// Wire context menu items
+$('ctxm_newfile').addEventListener('click', ctxmNewFile);
+$('ctxm_newfolder').addEventListener('click', ctxmNewFolder);
+$('ctxm_rename').addEventListener('click', ctxmRename);
+$('ctxm_delete').addEventListener('click', ctxmDelete);
+$('ctxm_reveal').addEventListener('click', ctxmReveal);
+$('ctxm_copypath').addEventListener('click', ctxmCopyPath);
+
+// Expose helpers so the tree loader can wire each node
+window._wireNodeContext = wireNodeContext;
 </script>
 </body>
 </html>
