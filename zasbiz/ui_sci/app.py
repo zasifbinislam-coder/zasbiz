@@ -504,6 +504,27 @@ class Api:
                 continue
         return {"ok": True, "results": results, "scanned": scanned, "query": query}
 
+    def ide_list_all_files(self, max_files: int = 5000) -> dict:
+        """Recursive file list for Ctrl+P fuzzy picker. Honors the same skip rules
+        as the grep + tree."""
+        root = self._IDE_ROOT.resolve()
+        out: list[str] = []
+        for path in root.rglob("*"):
+            if len(out) >= max_files:
+                break
+            if not path.is_file():
+                continue
+            try:
+                parts = path.relative_to(root).parts
+            except ValueError:
+                continue
+            if any(p in self._GREP_SKIP_DIRS for p in parts[:-1]):
+                continue
+            if path.suffix.lower() in self._GREP_SKIP_EXT:
+                continue
+            out.append("/".join(parts))
+        return {"ok": True, "files": out, "truncated": len(out) >= max_files}
+
     def ide_git_status(self) -> dict:
         """Return a {rel: 'M'|'A'|'D'|'U'|'?'} map for the workspace."""
         import subprocess
