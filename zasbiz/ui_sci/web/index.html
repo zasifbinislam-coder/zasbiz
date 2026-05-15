@@ -4,16 +4,20 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Zasbiz</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@400;500;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { width: 100%; height: 100%; overflow: hidden; }
 
 body {
-  font-family: 'Segoe UI', 'Helvetica Neue', sans-serif;
+  font-family: 'Rajdhani', 'Segoe UI', 'Helvetica Neue', sans-serif;
   background: #000305;
   color: #d0e7f5;
   position: relative;
   user-select: none;
+  letter-spacing: 0.3px;
 }
 
 /* ============== ANIMATED BACKGROUND LAYERS ============== */
@@ -125,7 +129,7 @@ body {
   animation: spin 8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-.topbar .brandname { font-family: 'Consolas', monospace; letter-spacing: 5px; color: #00d4ff; font-size: 18px; text-shadow: 0 0 10px #00d4ff80; }
+.topbar .brandname { font-family: 'Orbitron', 'Consolas', monospace; font-weight: 900; letter-spacing: 6px; color: #00d4ff; font-size: 18px; text-shadow: 0 0 14px #00d4ff90, 0 0 4px #fff; }
 .topbar .tag { font-size: 10px; color: #7fa8c4; letter-spacing: 2px; margin-left: 4px; }
 
 .topbar .spacer { flex: 1; }
@@ -133,7 +137,7 @@ body {
 /* Model switcher pills */
 .switcher { display: flex; align-items: center; gap: 0; padding: 2px; background: rgba(0,212,255,0.05); border: 1px solid rgba(0,212,255,0.2); border-radius: 18px; }
 .switcher .pill {
-  font-family: 'Consolas', monospace; font-size: 10px; letter-spacing: 1.5px;
+  font-family: 'Orbitron', 'Consolas', monospace; font-weight: 700; font-size: 10px; letter-spacing: 1.5px;
   padding: 6px 12px; border-radius: 14px;
   color: #7fa8c4; cursor: pointer; transition: all 0.2s ease;
 }
@@ -162,7 +166,7 @@ body {
 
 .stat-label { font-size: 9px; letter-spacing: 2.5px; color: #7fa8c4; text-transform: uppercase; }
 .stat-row { display: flex; justify-content: space-between; align-items: baseline; }
-.stat-value { font-family: 'Consolas', monospace; font-size: 13px; color: #e8f4ff; }
+.stat-value { font-family: 'Share Tech Mono', 'Consolas', monospace; font-size: 14px; color: #e8f4ff; }
 .stat-bar { height: 5px; background: rgba(0,212,255,0.08); border-radius: 3px; overflow: hidden; margin-top: 5px; position: relative; }
 .stat-bar > div {
   height: 100%;
@@ -183,7 +187,7 @@ body {
   padding: 14px 0 4px;
   border-top: 1px solid rgba(0,212,255,0.12);
 }
-.clock { font-family: 'Consolas', monospace; font-size: 30px; color: #00d4ff; text-shadow: 0 0 14px #00d4ff80; letter-spacing: 3px; }
+.clock { font-family: 'Share Tech Mono', 'Orbitron', 'Consolas', monospace; font-size: 34px; color: #00d4ff; text-shadow: 0 0 18px #00d4ffa0, 0 0 4px #fff; letter-spacing: 4px; }
 .date  { font-size: 10px; letter-spacing: 2.5px; color: #7fa8c4; margin-top: 4px; }
 
 .status-pill {
@@ -217,7 +221,15 @@ body {
 @keyframes rot3 { to { transform: rotate(360deg); } }
 .orb-core { fill: #00d4ff; opacity: 0.2; animation: corePulse 2.2s ease-in-out infinite; }
 @keyframes corePulse { 0%,100% { opacity: 0.2; r: 20; } 50% { opacity: 0.45; r: 24; } }
-.orb-Z { fill: #ffd166; font-family: 'Consolas', monospace; font-size: 40px; font-weight: 900; text-anchor: middle; filter: drop-shadow(0 0 12px #ffd16690); }
+.orb-Z { fill: #ffd166; font-family: 'Orbitron', 'Consolas', monospace; font-size: 40px; font-weight: 900; text-anchor: middle; filter: drop-shadow(0 0 14px #ffd166c0); }
+
+/* Pulse when a streaming token lands */
+.orb.pulse { animation: orbPulse 0.18s ease-out; }
+@keyframes orbPulse {
+  0%   { filter: drop-shadow(0 0 0px #00ff9d00); }
+  50%  { filter: drop-shadow(0 0 22px #00ff9dcc); transform: scale(1.04); }
+  100% { filter: drop-shadow(0 0 0px #00ff9d00); transform: scale(1); }
+}
 
 .orb[data-state="thinking"] .orb-ring1 { stroke: #ffd166; animation-duration: 1.8s; }
 .orb[data-state="thinking"] .orb-ring2 { stroke: #ffd166; animation-duration: 2.5s; }
@@ -235,7 +247,7 @@ body {
 
 .msg { animation: slideIn 0.35s ease-out; max-width: 88%; }
 @keyframes slideIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-.msg .meta { font-size: 10px; letter-spacing: 1.5px; text-transform: uppercase; margin-bottom: 4px; font-family: 'Consolas', monospace; }
+.msg .meta { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; margin-bottom: 4px; font-family: 'Orbitron', 'Consolas', monospace; font-weight: 700; }
 .msg .body { padding: 11px 14px; border-radius: 8px; line-height: 1.55; word-wrap: break-word; }
 .msg-sir { align-self: flex-end; }
 .msg-sir .meta { color: #00d4ff; text-align: right; }
@@ -254,7 +266,7 @@ body {
 
 .chips { display: flex; gap: 8px; padding: 0 18px 8px; flex-wrap: wrap; }
 .chip {
-  font-family: 'Segoe UI', sans-serif; font-size: 12px;
+  font-family: 'Rajdhani', 'Segoe UI', sans-serif; font-size: 13px; font-weight: 500;
   padding: 7px 14px;
   background: rgba(0, 212, 255, 0.06);
   border: 1px solid rgba(0,212,255,0.22);
@@ -266,7 +278,7 @@ body {
 .input-box {
   flex: 1; background: rgba(0, 212, 255, 0.05);
   border: 1px solid rgba(0,212,255,0.25); border-radius: 6px;
-  padding: 12px 16px; color: #e8f4ff; font-family: 'Segoe UI', sans-serif; font-size: 14px; outline: none; transition: all 0.2s ease;
+  padding: 12px 16px; color: #e8f4ff; font-family: 'Rajdhani', 'Segoe UI', sans-serif; font-size: 15px; outline: none; transition: all 0.2s ease;
 }
 .input-box:focus { border-color: #00d4ff; box-shadow: 0 0 0 2px rgba(0,212,255,0.15), 0 0 14px rgba(0,212,255,0.4); }
 .input-box::placeholder { color: #4f7290; }
@@ -274,7 +286,7 @@ body {
 .btn {
   background: rgba(0, 212, 255, 0.12); border: 1px solid #00d4ff80;
   border-radius: 6px; color: #00d4ff; padding: 0 16px;
-  font-family: 'Consolas', monospace; font-size: 12px; letter-spacing: 1.5px;
+  font-family: 'Orbitron', 'Consolas', monospace; font-weight: 700; font-size: 11px; letter-spacing: 2px;
   cursor: pointer; transition: all 0.2s ease; min-width: 50px;
 }
 .btn:hover { background: rgba(0, 212, 255, 0.22); box-shadow: 0 0 14px rgba(0,212,255,0.5); }
@@ -291,20 +303,82 @@ body {
 .mem-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .mem-tile { padding: 10px; background: rgba(0,212,255,0.05); border: 1px solid rgba(0,212,255,0.18); border-radius: 6px; text-align: center; transition: all 0.2s ease; }
 .mem-tile:hover { border-color: #00d4ff; box-shadow: 0 0 14px rgba(0,212,255,0.3); }
-.mem-tile .n { font-family: 'Consolas', monospace; font-size: 22px; color: #00d4ff; text-shadow: 0 0 10px #00d4ff60; }
+.mem-tile .n { font-family: 'Share Tech Mono', 'Orbitron', monospace; font-size: 26px; color: #00d4ff; text-shadow: 0 0 14px #00d4ff90; }
 .mem-tile .l { font-size: 9px; letter-spacing: 1.5px; color: #7fa8c4; text-transform: uppercase; margin-top: 2px; }
 
 .activity-feed { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; }
 .activity-item { font-size: 11px; color: #b8d4e8; padding: 6px 10px; background: rgba(0,212,255,0.04); border-left: 2px solid #00d4ff80; border-radius: 0 4px 4px 0; animation: feedIn 0.4s ease-out; }
 @keyframes feedIn { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: translateX(0); } }
-.activity-item .at { color: #7fa8c4; margin-right: 6px; font-family: 'Consolas', monospace; }
+.activity-item .at { color: #7fa8c4; margin-right: 6px; font-family: 'Share Tech Mono', 'Consolas', monospace; }
 
 .welcome { text-align: center; padding: 40px 20px; color: #7fa8c4; }
-.welcome h1 { font-family: 'Consolas', monospace; letter-spacing: 4px; color: #00d4ff; font-size: 18px; margin-bottom: 12px; text-shadow: 0 0 14px #00d4ff60; }
-.welcome p  { font-size: 13px; line-height: 1.8; max-width: 480px; margin: 0 auto; }
+.welcome h1 { font-family: 'Orbitron', 'Consolas', monospace; font-weight: 900; letter-spacing: 5px; color: #00d4ff; font-size: 18px; margin-bottom: 12px; text-shadow: 0 0 18px #00d4ff90, 0 0 3px #fff; }
+.welcome p  { font-size: 14px; line-height: 1.8; max-width: 480px; margin: 0 auto; }
+
+/* ============== BOOT SEQUENCE OVERLAY ============== */
+#bootscreen {
+  position: fixed; inset: 0;
+  z-index: 9999;
+  background: radial-gradient(ellipse at center, #001a2c 0%, #000305 70%);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 22px;
+  transition: opacity 0.9s ease, visibility 0.9s ease;
+}
+#bootscreen.gone { opacity: 0; visibility: hidden; pointer-events: none; }
+
+.boot-logo {
+  font-family: 'Orbitron', monospace; font-weight: 900;
+  font-size: 64px; letter-spacing: 16px;
+  color: #00d4ff;
+  text-shadow: 0 0 20px #00d4ff, 0 0 40px #00d4ff80, 0 0 6px #fff;
+  animation: bootGlow 1.6s ease-in-out infinite alternate;
+}
+@keyframes bootGlow {
+  from { text-shadow: 0 0 14px #00d4ff90, 0 0 30px #00d4ff60, 0 0 4px #fff; }
+  to   { text-shadow: 0 0 28px #00d4ff, 0 0 55px #00d4ffa0, 0 0 9px #fff; }
+}
+
+.boot-sub {
+  font-family: 'Orbitron', monospace; font-size: 11px; letter-spacing: 6px;
+  color: #7fa8c4;
+  text-transform: uppercase;
+}
+
+.boot-lines {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 13px;
+  color: #00ff9d;
+  width: 480px; min-height: 150px;
+  padding: 14px 18px;
+  background: rgba(0,40,30,0.25);
+  border: 1px solid rgba(0,255,157,0.25);
+  border-radius: 4px;
+  box-shadow: 0 0 22px rgba(0,255,157,0.15) inset;
+}
+.boot-line { opacity: 0; animation: bootLineIn 0.35s ease-out forwards; }
+@keyframes bootLineIn { to { opacity: 1; } }
+.boot-line .ok  { color: #00ff9d; }
+.boot-line .dim { color: #7fa8c4; }
+
+.boot-bar { width: 320px; height: 4px; background: rgba(0,212,255,0.15); border-radius: 2px; overflow: hidden; }
+.boot-bar > div {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, #00d4ff, #00ff9d);
+  box-shadow: 0 0 10px #00d4ff;
+  animation: bootFill 2.4s ease-out forwards;
+}
+@keyframes bootFill { to { width: 100%; } }
 </style>
 </head>
 <body>
+
+<!-- ============== BOOT SEQUENCE ============== -->
+<div id="bootscreen">
+  <div class="boot-logo">ZASBIZ</div>
+  <div class="boot-sub">PERSONAL · AI · TIER 9</div>
+  <div class="boot-bar"><div></div></div>
+  <div class="boot-lines" id="boot_lines"></div>
+</div>
 
 <!-- Background layers -->
 <div class="hexgrid"></div>
@@ -450,6 +524,33 @@ body {
 
 <script>
 const $ = id => document.getElementById(id);
+
+// ============== JARVIS boot sequence ==============
+(function() {
+  const box = $('boot_lines');
+  const lines = [
+    ['<span class="dim">[ 00.01 ]</span> bootstrap kernel ............ <span class="ok">OK</span>', 60],
+    ['<span class="dim">[ 00.04 ]</span> mounting memory vault ....... <span class="ok">LINKED</span>', 160],
+    ['<span class="dim">[ 00.08 ]</span> autonomy daemon ............. <span class="ok">ONLINE</span>', 280],
+    ['<span class="dim">[ 00.12 ]</span> voice interface ............. <span class="ok">READY</span>', 420],
+    ['<span class="dim">[ 00.16 ]</span> claude bridge ............... <span class="ok">ACTIVE</span>', 580],
+    ['<span class="dim">[ 00.20 ]</span> handshake :: <span style="color:#ffd166">SIR</span> ........... <span class="ok">VERIFIED</span>', 760],
+    ['', 900],
+    ['<span style="color:#ffd166">// welcome back, Sir.</span>', 980],
+  ];
+  lines.forEach(([html, t]) => {
+    setTimeout(() => {
+      const d = document.createElement('div');
+      d.className = 'boot-line';
+      d.innerHTML = html || '&nbsp;';
+      box.appendChild(d);
+    }, t);
+  });
+  setTimeout(() => {
+    const bs = $('bootscreen');
+    if (bs) bs.classList.add('gone');
+  }, 1900);
+})();
 
 // ============== Animated particle network background ==============
 (function() {
@@ -616,6 +717,13 @@ window.zasbiz = {
     if (typingDots) { typingDots.remove(); typingDots = null; setOrb('speaking'); }
     currentReplyBody.appendChild(document.createTextNode(delta));
     chat.scrollTop = chat.scrollHeight;
+    // Pulse the orb on every chunk so the HUD feels reactive
+    const orb = $('orb');
+    if (orb) {
+      orb.classList.remove('pulse');
+      void orb.offsetWidth;
+      orb.classList.add('pulse');
+    }
   },
   endReply(full) {
     if (typingDots) { typingDots.remove(); typingDots = null; }
