@@ -189,6 +189,85 @@ class Api:
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
 
+    def set_model(self, model: str) -> dict:
+        """Switch the Claude model live. Writes to .env and updates os.environ.
+
+        Accepts: 'opus-4-7' | 'opus-4-6' | 'sonnet-4-6' | 'haiku-4-5' | 'default'
+        Maps to the real model IDs.
+        """
+        MAP = {
+            "opus-4-7": "claude-opus-4-7",
+            "opus-4-6": "claude-opus-4-6",
+            "sonnet-4-6": "claude-sonnet-4-6",
+            "haiku-4-5": "claude-haiku-4-5",
+            "default": "",
+        }
+        real = MAP.get(model, model)
+        try:
+            from dotenv import set_key
+
+            env_path = str(CONFIG.project_root / ".env")
+            set_key(env_path, "ZASBIZ_CLAUDE_MODEL", real, quote_mode="never")
+            if real:
+                os.environ["ZASBIZ_CLAUDE_MODEL"] = real
+            else:
+                os.environ.pop("ZASBIZ_CLAUDE_MODEL", None)
+            log.info("model switched to %r", real or "(default)")
+            return {"ok": True, "model": real or "(default)"}
+        except Exception as e:  # noqa: BLE001
+            log.exception("set_model failed")
+            return {"ok": False, "error": str(e)}
+
+    def set_lang(self, lang: str) -> dict:
+        """Switch voice language live. en or bn."""
+        if lang not in ("en", "bn"):
+            return {"ok": False, "error": "unsupported lang"}
+        try:
+            from dotenv import set_key
+
+            env_path = str(CONFIG.project_root / ".env")
+            set_key(env_path, "ZASBIZ_LANG", lang, quote_mode="never")
+            os.environ["ZASBIZ_LANG"] = lang
+            # Reload voice modules so the new lang picks up
+            try:
+                import importlib
+
+                import zasbiz.voice.stt as stt_mod
+                import zasbiz.voice.tts as tts_mod
+
+                importlib.reload(stt_mod)
+                importlib.reload(tts_mod)
+            except Exception:  # noqa: BLE001
+                pass
+            log.info("lang switched to %s", lang)
+            return {"ok": True, "lang": lang}
+        except Exception as e:  # noqa: BLE001
+            log.exception("set_lang failed")
+            return {"ok": False, "error": str(e)}
+
+    def toggle_ollama(self, on: bool) -> dict:
+        """Enable/disable local Ollama routing for English chat."""
+        try:
+            from dotenv import set_key
+
+            env_path = str(CONFIG.project_root / ".env")
+            set_key(env_path, "ZASBIZ_USE_OLLAMA_ROUTING", "true" if on else "false", quote_mode="never")
+            os.environ["ZASBIZ_USE_OLLAMA_ROUTING"] = "true" if on else "false"
+            # Reload ollama_bridge so the new flag takes effect this call
+            try:
+                import importlib
+
+                import zasbiz.voice.ollama_bridge as ob
+
+                importlib.reload(ob)
+            except Exception:  # noqa: BLE001
+                pass
+            log.info("ollama routing %s", "ON" if on else "OFF")
+            return {"ok": True, "ollama_routing": on}
+        except Exception as e:  # noqa: BLE001
+            log.exception("toggle_ollama failed")
+            return {"ok": False, "error": str(e)}
+
 
 def main() -> int:
     import webview
