@@ -245,6 +245,77 @@ class Api:
             log.exception("set_lang failed")
             return {"ok": False, "error": str(e)}
 
+    # ---------- IDE-mode file API ----------
+    _IDE_ROOT = CONFIG.project_root
+    _IDE_HIDDEN = {
+        ".git", ".venv", "__pycache__", "node_modules", ".pytest_cache",
+        ".mypy_cache", ".ruff_cache", ".chroma", "dist", "build",
+    }
+    _IDE_HIDDEN_SUFFIX = (".pyc", ".pyo")
+    _IDE_MAX_BYTES = 2_000_000  # 2 MB hard cap on editor reads
+
+    def _ide_resolve(self, rel: str) -> Path | None:
+        """Resolve a UI-supplied path inside the workspace; None if outside or invalid."""
+        try:
+            base = self._IDE_ROOT.resolve()
+            target = (base / rel).resolve() if rel else base
+            target.relative_to(base)
+            return target
+        except (ValueError, OSError):
+            return None
+
+    def ide_workspace_root(self) -> dict:
+        return {"ok": True, "root": str(self._IDE_ROOT), "name": self._IDE_ROOT.name}
+
+    def ide_list_dir(self, rel: str = "") -> dict:
+        target = self._ide_resolve(rel)
+        if target is None or not target.exists() or not target.is_dir():
+            return {"ok": False, "error": "not a directory"}
+        entries = []
+        try:
+            for p in sorted(target.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+                if p.name in self._IDE_HIDDEN or p.name.startswith("."):
+                    if p.name not in {".env.example", ".gitignore"}:
+                        continue
+                if p.suffix in self._IDE_HIDDEN_SUFFIX:
+                    continue
+                entries.append({
+                    "name": p.name,
+                    "rel": str(p.relative_to(self._IDE_ROOT)).replace("\\", "/"),
+                    "dir": p.is_dir(),
+                })
+        except PermissionError:
+            return {"ok": False, "error": "permission denied"}
+        return {"ok": True, "entries": entries}
+
+    def ide_read_file(self, rel: str) -> dict:
+        target = self._ide_resolve(rel)
+        if target is None or not target.exists() or not target.is_file():
+            return {"ok": False, "error": "not a file"}
+        try:
+            if target.stat().st_size > self._IDE_MAX_BYTES:
+                return {"ok": False, "error": f"file too large (>{self._IDE_MAX_BYTES} bytes)"}
+            try:
+                content = target.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                return {"ok": False, "error": "binary file"}
+            return {"ok": True, "content": content, "rel": rel}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    def ide_write_file(self, rel: str, content: str) -> dict:
+        target = self._ide_resolve(rel)
+        if target is None:
+            return {"ok": False, "error": "path escapes workspace"}
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            log.info("ide_write_file %s (%d bytes)", rel, len(content))
+            return {"ok": True, "rel": rel, "bytes": len(content)}
+        except Exception as e:  # noqa: BLE001
+            log.exception("ide_write_file failed")
+            return {"ok": False, "error": str(e)}
+
     def toggle_ollama(self, on: bool) -> dict:
         """Enable/disable local Ollama routing for English chat."""
         try:
