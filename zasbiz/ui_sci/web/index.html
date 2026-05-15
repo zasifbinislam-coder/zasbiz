@@ -380,6 +380,48 @@ body.mode-ide .app {
 .ext-card .status.loaded { color: #00ff9d; }
 .ext-card .status.failed { color: #ff3860; }
 
+/* Search-in-files panel */
+.srch-meta {
+  padding: 6px 12px; color: #7fa8c4; font-size: 11px;
+  font-family: 'Rajdhani', sans-serif;
+  border-bottom: 1px solid rgba(0,212,255,0.12);
+}
+.srch-results { flex: 1; overflow-y: auto; padding: 4px 0; }
+.srch-results::-webkit-scrollbar { width: 5px; }
+.srch-results::-webkit-scrollbar-thumb { background: #00d4ff44; border-radius: 3px; }
+.srch-file {
+  font-family: 'Orbitron', monospace; font-weight: 700; font-size: 10px;
+  color: #00d4ff; letter-spacing: 1px;
+  padding: 6px 12px 3px; border-top: 1px dashed rgba(0,212,255,0.18);
+}
+.srch-hit {
+  display: flex; gap: 6px; align-items: baseline;
+  padding: 3px 14px; cursor: pointer; font-size: 11px;
+  font-family: 'Share Tech Mono', monospace; color: #b8d4e8;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.srch-hit:hover { background: rgba(0,212,255,0.1); color: #fff; }
+.srch-hit .ln { color: #ffd166; min-width: 40px; }
+.srch-hit .pv { overflow: hidden; text-overflow: ellipsis; }
+.srch-hit mark { background: rgba(255,209,102,0.4); color: #fff; padding: 0 2px; border-radius: 2px; }
+
+/* Git status decorators on tree nodes */
+.tree-node[data-git="M"] .label { color: #ffd166; }
+.tree-node[data-git="A"] .label { color: #00ff9d; }
+.tree-node[data-git="D"] .label { color: #ff8095; text-decoration: line-through; }
+.tree-node[data-git="?"] .label { color: #00d4ff; font-style: italic; }
+.tree-node[data-git]::after {
+  content: attr(data-git);
+  margin-left: auto;
+  font-family: 'Share Tech Mono', monospace; font-size: 10px;
+  padding: 0 5px; border-radius: 3px;
+  color: #fff; opacity: 0.8;
+}
+.tree-node[data-git="M"]::after { background: rgba(255,209,102,0.4); color: #ffd166; }
+.tree-node[data-git="A"]::after { background: rgba(0,255,157,0.35); color: #00ff9d; }
+.tree-node[data-git="D"]::after { background: rgba(255,56,96,0.4); color: #ff8095; }
+.tree-node[data-git="?"]::after { background: rgba(0,212,255,0.25); color: #00d4ff; }
+
 /* Status-bar slot for extension widgets */
 .ext-statusbar-left, .ext-statusbar-right { display: inline-flex; gap: 12px; align-items: center; }
 .ext-statusbar-right { margin-left: 8px; }
@@ -774,7 +816,7 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
     </div>
 
     <div style="text-align: center; font-size: 9px; color: #4f7290; letter-spacing: 2.5px;">
-      ZASBIZ V0.8.25 · LOCAL EXECUTION
+      ZASBIZ V0.8.26 · LOCAL EXECUTION
     </div>
   </aside>
 
@@ -783,6 +825,7 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
     <div class="side-tabs">
       <div class="side-tab active" data-side="files">📁 FILES</div>
       <div class="side-tab" data-side="ext">🧩 EXT</div>
+      <div class="side-tab" data-side="srch">🔍 SRCH</div>
     </div>
     <div class="side-view side-files active">
       <div class="tree-head">
@@ -797,6 +840,14 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
         <input class="ext-search" id="ext_search" placeholder="🔍  search extensions…" />
       </div>
       <div class="ext-list" id="ext_list"></div>
+    </div>
+    <div class="side-view side-srch">
+      <div class="tree-head">// SEARCH IN WORKSPACE</div>
+      <div class="ext-search-row">
+        <input class="ext-search" id="srch_query" placeholder="🔍  type query, press Enter…" />
+      </div>
+      <div class="srch-meta" id="srch_meta">Press Enter to search across all files in the workspace.</div>
+      <div class="srch-results" id="srch_results"></div>
     </div>
   </aside>
 
@@ -1543,14 +1594,16 @@ const EXT = {
   },
 };
 
-// Side-tab toggle (Files / Extensions)
+// Side-tab toggle (Files / Extensions / Search)
 document.querySelectorAll('.side-tab').forEach(t => {
   t.addEventListener('click', () => {
     const which = t.dataset.side;
     document.querySelectorAll('.side-tab').forEach(x => x.classList.toggle('active', x === t));
     document.querySelector('.side-files').classList.toggle('active', which === 'files');
     document.querySelector('.side-ext').classList.toggle('active', which === 'ext');
-    if (which === 'ext') $('ext_search').focus();
+    document.querySelector('.side-srch').classList.toggle('active', which === 'srch');
+    if (which === 'ext')  $('ext_search').focus();
+    if (which === 'srch') $('srch_query').focus();
   });
 });
 
@@ -1759,6 +1812,109 @@ $('ctxm_copypath').addEventListener('click', ctxmCopyPath);
 
 // Expose helpers so the tree loader can wire each node
 window._wireNodeContext = wireNodeContext;
+
+// =====================================================================
+// ============== SEARCH IN FILES =====================================
+// =====================================================================
+function escHtml(s) {
+  return s.replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+}
+function highlight(preview, q) {
+  const idx = preview.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return escHtml(preview);
+  return escHtml(preview.slice(0, idx)) +
+         '<mark>' + escHtml(preview.slice(idx, idx + q.length)) + '</mark>' +
+         escHtml(preview.slice(idx + q.length));
+}
+
+async function runSearch() {
+  const q = $('srch_query').value.trim();
+  const meta = $('srch_meta');
+  const host = $('srch_results');
+  if (q.length < 2) { meta.textContent = 'Query too short (need ≥ 2 chars).'; host.innerHTML = ''; return; }
+  meta.textContent = 'Searching…';
+  host.innerHTML = '';
+  const t0 = performance.now();
+  const r = await window.pywebview.api.ide_grep(q, 300);
+  const dt = Math.round(performance.now() - t0);
+  if (!r.ok) { meta.textContent = 'Search failed: ' + r.error; return; }
+  if (!r.results.length) { meta.textContent = `0 results in ${r.scanned} files (${dt} ms)`; return; }
+  meta.textContent = `${r.results.length} hits in ${r.scanned} files (${dt} ms)`;
+  let lastFile = null;
+  for (const h of r.results) {
+    if (h.rel !== lastFile) {
+      const head = document.createElement('div');
+      head.className = 'srch-file';
+      head.textContent = h.rel;
+      host.appendChild(head);
+      lastFile = h.rel;
+    }
+    const row = document.createElement('div');
+    row.className = 'srch-hit';
+    row.innerHTML = `<span class="ln">${h.line}:${h.col}</span><span class="pv">${highlight(h.preview, q)}</span>`;
+    row.addEventListener('click', async () => {
+      await IDE.openFile(h.rel);
+      if (IDE.editor) {
+        IDE.editor.revealLineInCenter(h.line);
+        IDE.editor.setPosition({ lineNumber: h.line, column: h.col });
+        IDE.editor.focus();
+      }
+    });
+    host.appendChild(row);
+  }
+}
+$('srch_query').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); runSearch(); }
+});
+
+// Ctrl+Shift+F focuses search (any IDE mode)
+document.addEventListener('keydown', (e) => {
+  if (!document.body.classList.contains('mode-ide')) return;
+  if (e.ctrlKey && e.shiftKey && (e.key === 'F' || e.key === 'f')) {
+    e.preventDefault();
+    document.querySelector('.side-tab[data-side="srch"]').click();
+  }
+});
+
+// =====================================================================
+// ============== GIT STATUS DECORATORS ===============================
+// =====================================================================
+let _gitStatus = {};
+async function refreshGitStatus() {
+  try {
+    const r = await window.pywebview.api.ide_git_status();
+    if (!r.ok) return;
+    _gitStatus = r.files || {};
+    applyGitDecorators();
+  } catch (e) {}
+}
+function applyGitDecorators() {
+  document.querySelectorAll('.tree-node').forEach(n => {
+    const rel = n.dataset.rel;
+    if (!rel) return;
+    const badge = _gitStatus[rel];
+    if (badge) n.dataset.git = badge;
+    else delete n.dataset.git;
+  });
+}
+// Patch loadDir so freshly rendered nodes get decorated immediately
+const _origLoadDir = IDE.loadDir.bind(IDE);
+IDE.loadDir = async function(rel, container) {
+  await _origLoadDir(rel, container);
+  applyGitDecorators();
+};
+
+// Poll every 30s while IDE is active
+setInterval(() => {
+  if (document.body.classList.contains('mode-ide')) refreshGitStatus();
+}, 30000);
+
+// Kick off git status when entering IDE mode the first time
+const _origModeListener = (mode) => {};  // placeholder for symmetry
+document.querySelectorAll('#mode_switcher .pill').forEach(p => {
+  if (p.dataset.mode !== 'ide') return;
+  p.addEventListener('click', () => setTimeout(refreshGitStatus, 600));
+});
 </script>
 </body>
 </html>

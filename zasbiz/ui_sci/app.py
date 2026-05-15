@@ -445,6 +445,101 @@ class Api:
             log.exception("ide_delete failed")
             return {"ok": False, "error": str(e)}
 
+    _GREP_SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache",
+                       ".mypy_cache", ".ruff_cache", ".chroma", "dist", "build", ".idea", ".vscode"}
+    _GREP_SKIP_EXT = {".pyc", ".pyo", ".so", ".dll", ".exe", ".png", ".jpg", ".jpeg",
+                      ".gif", ".bmp", ".ico", ".svg", ".pdf", ".zip", ".gz", ".tar",
+                      ".db", ".sqlite", ".bin", ".woff", ".woff2", ".ttf", ".mp3", ".mp4"}
+    _GREP_MAX_FILE_BYTES = 1_000_000
+
+    def ide_grep(self, query: str, max_results: int = 300) -> dict:
+        """Search files under the workspace for a literal substring.
+        Returns up to `max_results` matches as {rel, line, col, preview}.
+        """
+        import re
+
+        query = (query or "")
+        if len(query) < 2:
+            return {"ok": False, "error": "query too short"}
+        try:
+            pattern = re.compile(re.escape(query), re.IGNORECASE)
+        except re.error as e:
+            return {"ok": False, "error": str(e)}
+
+        results = []
+        scanned = 0
+        root = self._IDE_ROOT.resolve()
+        for path in root.rglob("*"):
+            if len(results) >= max_results:
+                break
+            if scanned > 5000:
+                break
+            if not path.is_file():
+                continue
+            # skip noisy paths
+            if any(p in self._GREP_SKIP_DIRS for p in path.relative_to(root).parts[:-1]):
+                continue
+            if path.suffix.lower() in self._GREP_SKIP_EXT:
+                continue
+            try:
+                if path.stat().st_size > self._GREP_MAX_FILE_BYTES:
+                    continue
+            except OSError:
+                continue
+            scanned += 1
+            try:
+                with path.open("r", encoding="utf-8", errors="ignore") as f:
+                    for lineno, line in enumerate(f, start=1):
+                        m = pattern.search(line)
+                        if m:
+                            results.append({
+                                "rel": str(path.relative_to(root)).replace("\\", "/"),
+                                "line": lineno,
+                                "col": m.start() + 1,
+                                "preview": line.rstrip("\n")[: 200],
+                            })
+                            if len(results) >= max_results:
+                                break
+            except Exception:  # noqa: BLE001
+                continue
+        return {"ok": True, "results": results, "scanned": scanned, "query": query}
+
+    def ide_git_status(self) -> dict:
+        """Return a {rel: 'M'|'A'|'D'|'U'|'?'} map for the workspace."""
+        import subprocess
+
+        try:
+            proc = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=str(self._IDE_ROOT),
+                capture_output=True, text=True, timeout=10,
+            )
+        except FileNotFoundError:
+            return {"ok": False, "error": "git not on PATH"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+        if proc.returncode != 0:
+            return {"ok": False, "error": (proc.stderr or "").strip() or "git failed"}
+        out: dict[str, str] = {}
+        for raw in proc.stdout.splitlines():
+            if len(raw) < 4:
+                continue
+            xy, _, rest = raw[:2], raw[2], raw[3:]
+            rel = rest.split(" -> ")[-1].strip().strip('"').replace("\\", "/")
+            x, y = xy[0], xy[1]
+            if "?" in xy:
+                badge = "?"
+            elif x in {"D"} or y in {"D"}:
+                badge = "D"
+            elif x in {"A"} or y in {"A"}:
+                badge = "A"
+            elif x in {"M", "R", "C", "U"} or y in {"M", "R", "C", "U"}:
+                badge = "M"
+            else:
+                badge = "·"
+            out[rel] = badge
+        return {"ok": True, "files": out}
+
     def ide_reveal(self, rel: str) -> dict:
         import subprocess
 
