@@ -383,6 +383,97 @@ class Api:
             log.exception("ide_write_file failed")
             return {"ok": False, "error": str(e)}
 
+    # ---------- Terminal (zasbiz-term extension) ----------
+    _term_procs: dict = {}
+
+    def term_run(self, cmd: str, cwd_rel: str = "") -> dict:
+        """Run a non-interactive shell command. Streams stdout+stderr to
+        window.zasbiz_term.write(exec_id, data); on completion calls .done(exec_id, exit).
+        """
+        import secrets
+        import shlex
+        import subprocess
+        import threading as _t
+
+        cmd = (cmd or "").strip()
+        if not cmd:
+            return {"ok": False, "error": "empty command"}
+
+        cwd_path = self._ide_resolve(cwd_rel) if cwd_rel else self._IDE_ROOT
+        if cwd_path is None or not cwd_path.exists():
+            cwd_path = self._IDE_ROOT
+        if not cwd_path.is_dir():
+            cwd_path = cwd_path.parent
+
+        exec_id = secrets.token_hex(4)
+        log.info("term_run id=%s cwd=%s cmd=%r", exec_id, cwd_path, cmd[:200])
+
+        def worker() -> None:
+            # Use PowerShell on Windows so $env: / Get-* / native exes all work
+            shell_cmd = ["powershell.exe", "-NoLogo", "-NoProfile", "-Command", cmd]
+            try:
+                proc = subprocess.Popen(
+                    shell_cmd,
+                    cwd=str(cwd_path),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    bufsize=1,
+                    universal_newlines=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+            except Exception as e:  # noqa: BLE001
+                if self._window is not None:
+                    self._window.evaluate_js(
+                        f"window.zasbiz_term && window.zasbiz_term.write({json.dumps(exec_id)}, "
+                        f"{json.dumps('[spawn failed] ' + str(e))})"
+                    )
+                    self._window.evaluate_js(
+                        f"window.zasbiz_term && window.zasbiz_term.done({json.dumps(exec_id)}, -1)"
+                    )
+                return
+
+            self._term_procs[exec_id] = proc
+            try:
+                while True:
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    if self._window is not None:
+                        try:
+                            self._window.evaluate_js(
+                                f"window.zasbiz_term && window.zasbiz_term.write("
+                                f"{json.dumps(exec_id)}, {json.dumps(line)})"
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                proc.wait()
+            finally:
+                code = proc.returncode if proc.returncode is not None else -1
+                self._term_procs.pop(exec_id, None)
+                if self._window is not None:
+                    try:
+                        self._window.evaluate_js(
+                            f"window.zasbiz_term && window.zasbiz_term.done("
+                            f"{json.dumps(exec_id)}, {code})"
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        _t.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "exec_id": exec_id, "cwd": str(cwd_path)}
+
+    def term_kill(self, exec_id: str) -> dict:
+        proc = self._term_procs.get(exec_id)
+        if proc is None:
+            return {"ok": False, "error": "no such exec"}
+        try:
+            proc.terminate()
+            return {"ok": True}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
     # ---------- Extension system ----------
     def ext_list_builtin(self) -> dict:
         """Scan web/extensions/ for manifest.json files and return their metadata."""

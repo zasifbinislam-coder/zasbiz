@@ -1,0 +1,9 @@
+{
+  "id": "zasbiz-term",
+  "name": "Terminal",
+  "version": "1.0.0",
+  "description": "Floating xterm.js terminal — runs PowerShell commands in the workspace. Click ▶ TERM in the status bar or press Ctrl+`.",
+  "author": "Zasbiz core",
+  "entry": "index.js",
+  "icon": "▶"
+}

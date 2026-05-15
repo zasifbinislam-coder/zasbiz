@@ -719,7 +719,7 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
     </div>
 
     <div style="text-align: center; font-size: 9px; color: #4f7290; letter-spacing: 2.5px;">
-      ZASBIZ V0.8.23 · LOCAL EXECUTION
+      ZASBIZ V0.8.24 · LOCAL EXECUTION
     </div>
   </aside>
 
@@ -1413,6 +1413,8 @@ const EXT = {
       workspace: {
         readFile: (rel) => window.pywebview.api.ide_read_file(rel),
         listDir:  (rel) => window.pywebview.api.ide_list_dir(rel),
+        runShell: (cmd, cwdRel) => window.pywebview.api.term_run(cmd, cwdRel || ''),
+        killShell: (execId)      => window.pywebview.api.term_kill(execId),
       },
       chat: {
         send: (text) => IDE.sendIdeChat(text),
