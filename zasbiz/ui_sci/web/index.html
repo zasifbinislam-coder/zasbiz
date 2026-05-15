@@ -347,8 +347,23 @@ body.mode-ide .app {
 .side-view { flex: 1; display: none; flex-direction: column; min-height: 0; overflow: hidden; }
 .side-view.active { display: flex; }
 
-/* Extensions list */
+/* Extensions search + list */
+.ext-search-row { padding: 8px 8px 0; }
+.ext-search {
+  width: 100%;
+  background: rgba(0,212,255,0.05);
+  border: 1px solid rgba(0,212,255,0.25);
+  border-radius: 4px;
+  padding: 7px 10px;
+  color: #e8f4ff;
+  font-family: 'Rajdhani', 'Segoe UI', sans-serif;
+  font-size: 12px; outline: none;
+  transition: all 0.15s ease;
+}
+.ext-search:focus { border-color: #00d4ff; box-shadow: 0 0 0 2px rgba(0,212,255,0.15); }
+.ext-search::placeholder { color: #4f7290; }
 .ext-list { flex: 1; overflow-y: auto; padding: 8px 6px; display: flex; flex-direction: column; gap: 6px; }
+.ext-card.hidden { display: none; }
 .ext-card {
   padding: 8px 10px;
   background: rgba(0,212,255,0.04);
@@ -698,7 +713,7 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
     </div>
 
     <div style="text-align: center; font-size: 9px; color: #4f7290; letter-spacing: 2.5px;">
-      ZASBIZ V0.8.21 · LOCAL EXECUTION
+      ZASBIZ V0.8.22 · LOCAL EXECUTION
     </div>
   </aside>
 
@@ -714,6 +729,9 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
     </div>
     <div class="side-view side-ext">
       <div class="tree-head">// EXTENSIONS · <span id="ext_count">0</span></div>
+      <div class="ext-search-row">
+        <input class="ext-search" id="ext_search" placeholder="🔍  search extensions…" />
+      </div>
       <div class="ext-list" id="ext_list"></div>
     </div>
   </aside>
@@ -1427,7 +1445,23 @@ document.querySelectorAll('.side-tab').forEach(t => {
     document.querySelectorAll('.side-tab').forEach(x => x.classList.toggle('active', x === t));
     document.querySelector('.side-files').classList.toggle('active', which === 'files');
     document.querySelector('.side-ext').classList.toggle('active', which === 'ext');
+    if (which === 'ext') $('ext_search').focus();
   });
+});
+
+// Extension search filter
+$('ext_search').addEventListener('input', () => {
+  const q = $('ext_search').value.trim().toLowerCase();
+  const cards = document.querySelectorAll('#ext_list .ext-card');
+  let shown = 0;
+  cards.forEach(c => {
+    if (!q) { c.classList.remove('hidden'); shown++; return; }
+    const txt = c.textContent.toLowerCase();
+    const match = txt.includes(q);
+    c.classList.toggle('hidden', !match);
+    if (match) shown++;
+  });
+  $('ext_count').textContent = q ? (shown + '/' + cards.length) : cards.length;
 });
 
 // Mode switcher

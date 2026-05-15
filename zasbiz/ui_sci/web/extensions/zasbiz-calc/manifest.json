@@ -1,0 +1,9 @@
+{
+  "id": "zasbiz-calc",
+  "name": "Calculator",
+  "version": "1.0.0",
+  "description": "Floating sci-fi calculator. Click 🧮 CALC in the status bar to open.",
+  "author": "Zasbiz core",
+  "entry": "index.js",
+  "icon": "🧮"
+}
