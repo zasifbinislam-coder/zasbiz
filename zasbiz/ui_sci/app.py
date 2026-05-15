@@ -146,6 +146,73 @@ class Api:
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
 
+    def send_ide_message(self, text: str, active_file: str = "") -> dict:
+        """IDE-mode chat: forces Claude (with MCP tools), injects workspace +
+        active-file context so 'make a calculator' actually creates files.
+        """
+        import time
+
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "error": "empty"}
+
+        log.info("send_ide_message chars=%d active=%s", len(text), active_file or "(none)")
+
+        def worker() -> None:
+            try:
+                from zasbiz.voice.bridge import ask_claude_stream
+
+                ctx_lines = [
+                    "[Zasbiz IDE context]",
+                    f"Workspace root: {CONFIG.project_root}",
+                ]
+                if active_file:
+                    ctx_lines.append(f"Active file in editor: {active_file}")
+                ctx_lines.append("")
+                ctx_lines.append(
+                    "You are pair-programming inside Zasbiz's built-in IDE. You have "
+                    "MCP tools available (write_text_file, edit_text_file, "
+                    "read_text_file, find_files, run_shell, etc.). When Sir asks for "
+                    "something to be built, CREATE the files directly — don't just "
+                    "describe how to do it."
+                )
+                ctx_lines.append("")
+                ctx_lines.append("Sir: " + text)
+                composite = "\n".join(ctx_lines)
+
+                def on_chunk(delta: str) -> None:
+                    if self._window is not None:
+                        try:
+                            self._window.evaluate_js(
+                                f"window.zasbiz.appendChunk({json.dumps(delta)})"
+                            )
+                        except Exception as e:  # noqa: BLE001
+                            log.warning("evaluate_js failed: %s", e)
+
+                use_continue = (time.time() - self._last_reply_at) < 300
+                full = ask_claude_stream(
+                    composite,
+                    on_chunk,
+                    continue_last=use_continue,
+                    timeout_s=300,
+                    force_claude=True,
+                )
+                self._last_reply_at = time.time()
+                if self._window is not None:
+                    self._window.evaluate_js(
+                        f"window.zasbiz.endReply({json.dumps(full)}); "
+                        "if (window.IDE) window.IDE.refreshTree();"
+                    )
+            except Exception as e:  # noqa: BLE001
+                log.exception("send_ide_message worker failed")
+                if self._window is not None:
+                    self._window.evaluate_js(
+                        f"window.zasbiz.endReply({json.dumps(f'[error] {type(e).__name__}: {e}')})"
+                    )
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True}
+
     def start_voice(self) -> dict:
         """Push-to-talk: record until silence, transcribe, send as message."""
         def worker() -> None:

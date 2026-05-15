@@ -401,7 +401,13 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
   font-family: 'Orbitron', monospace; font-weight: 700; font-size: 10px;
   letter-spacing: 2.5px; color: #00d4ff; padding: 2px 12px 6px;
   border-bottom: 1px solid rgba(0,212,255,0.18);
+  display: flex; justify-content: space-between; align-items: center;
 }
+.tree-refresh {
+  cursor: pointer; font-size: 14px; color: #7fa8c4;
+  transition: all 0.2s ease;
+}
+.tree-refresh:hover { color: #00d4ff; text-shadow: 0 0 8px #00d4ff80; transform: rotate(180deg); }
 .ide-tree .tree-scroll {
   flex: 1; overflow-y: auto; padding: 6px 4px 6px 8px;
   scrollbar-width: thin; scrollbar-color: #00d4ff44 transparent;
@@ -713,7 +719,7 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
     </div>
 
     <div style="text-align: center; font-size: 9px; color: #4f7290; letter-spacing: 2.5px;">
-      ZASBIZ V0.8.22 · LOCAL EXECUTION
+      ZASBIZ V0.8.23 · LOCAL EXECUTION
     </div>
   </aside>
 
@@ -724,7 +730,10 @@ body.mode-ide .ide-chat   { display: flex; grid-area: chat; flex-direction: colu
       <div class="side-tab" data-side="ext">🧩 EXT</div>
     </div>
     <div class="side-view side-files active">
-      <div class="tree-head">// WORKSPACE · <span id="ide_root_name">…</span></div>
+      <div class="tree-head">
+        <span>// WORKSPACE · <span id="ide_root_name">…</span></span>
+        <span class="tree-refresh" id="tree_refresh" title="Refresh file tree">⟳</span>
+      </div>
       <div class="tree-scroll" id="ide_tree_scroll"></div>
     </div>
     <div class="side-view side-ext">
@@ -1167,6 +1176,26 @@ const IDE = {
     await this.loadDir('', $('ide_tree_scroll'));
   },
 
+  async refreshTree() {
+    // Re-read the root and any folder that was already expanded, preserving open state.
+    const expanded = new Set();
+    document.querySelectorAll('.tree-children:not(.collapsed)').forEach(c => {
+      const parent = c.previousElementSibling;
+      if (parent && parent.dataset && parent.dataset.rel) expanded.add(parent.dataset.rel);
+    });
+    await this.loadDir('', $('ide_tree_scroll'));
+    // Re-expand previously open folders
+    for (const rel of expanded) {
+      const node = document.querySelector(`.tree-node[data-rel="${CSS.escape(rel)}"]`);
+      if (node) node.click();  // triggers lazy-load + open
+    }
+    if (this.activePath) {
+      const n = document.querySelector(`.tree-node[data-rel="${CSS.escape(this.activePath)}"]`);
+      if (n) n.classList.add('active');
+    }
+    logActivity('Tree refreshed');
+  },
+
   async loadDir(rel, container) {
     container.innerHTML = '';
     const r = await window.pywebview.api.ide_list_dir(rel);
@@ -1284,7 +1313,7 @@ const IDE = {
     else { $('status_dirty').textContent = '●  saved'; $('status_dirty').className = 'saved'; }
   },
 
-  // IDE-mode chat — same backend, different visual host
+  // IDE-mode chat — forces Claude (with MCP tools) and passes active-file context.
   async sendIdeChat(text) {
     text = (text || '').trim();
     if (!text) return;
@@ -1299,7 +1328,7 @@ const IDE = {
     // Zasbiz placeholder
     const zb = document.createElement('div');
     zb.className = 'msg msg-zasbiz';
-    zb.innerHTML = '<div class="meta">ZASBIZ</div><div class="body"></div>';
+    zb.innerHTML = '<div class="meta">ZASBIZ · CLAUDE</div><div class="body"></div>';
     log.appendChild(zb);
     log.scrollTop = log.scrollHeight;
     // Hand off to the shared streaming infra
@@ -1308,10 +1337,13 @@ const IDE = {
     typingDots.className = 'typing';
     typingDots.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
     currentReplyBody.appendChild(typingDots);
-    logActivity('IDE → ask: ' + text.slice(0, 30));
-    await window.pywebview.api.send_message(text);
+    logActivity('IDE → ask Claude: ' + text.slice(0, 30));
+    await window.pywebview.api.send_ide_message(text, this.activePath || '');
   },
 };
+
+// Expose IDE on window so Python evaluate_js can call IDE.refreshTree() after each turn
+window.IDE = IDE;
 
 // =====================================================================
 // ============== EXTENSION SYSTEM =====================================
@@ -1396,7 +1428,8 @@ const EXT = {
     } catch (e) { logActivity('ext_list_builtin failed: ' + e); return; }
     for (const mf of manifests) {
       const entry = (mf.entry || 'index.js');
-      const url = mf.__url + entry;
+      // Use absolute URL so the dynamic import always resolves regardless of base
+      const url = new URL(mf.__url + entry, document.baseURI).href;
       try {
         const mod = await import(/* webpackIgnore: true */ url);
         const activate = mod.default;
@@ -1488,6 +1521,9 @@ $('ide_send').addEventListener('click', () => IDE.sendIdeChat($('ide_input').val
 $('ide_input').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); IDE.sendIdeChat($('ide_input').value); }
 });
+
+// Manual tree refresh
+$('tree_refresh').addEventListener('click', () => IDE.refreshTree());
 </script>
 </body>
 </html>

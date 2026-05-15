@@ -240,6 +240,7 @@ def ask_claude_stream(
     continue_last: bool = False,
     timeout_s: int = 240,
     handle_sink: Callable[[StreamHandle], None] | None = None,
+    force_claude: bool = False,
 ) -> str:
     """Stream a reply incrementally.
 
@@ -248,15 +249,21 @@ def ask_claude_stream(
     instead of `claude -p`. Saves Max-plan rate window. Otherwise (or on
     any failure), falls back to the Claude Code subprocess path.
 
+    Pass `force_claude=True` to bypass Ollama entirely — needed for paths
+    that require MCP tools (e.g. the IDE chat that asks Claude to write
+    files into the workspace).
+
     `on_chunk(delta)` is called for each new piece of text as it arrives.
     Returns the full final text once the stream completes. If `handle_sink` is
     provided, it receives a StreamHandle the caller can use to cancel mid-stream.
     """
     # ---------- local Ollama routing (preferred when configured + classifier passes) ----------
+    if force_claude:
+        log.info("force_claude=True, skipping Ollama route")
     try:
         from . import ollama_bridge
 
-        if ollama_bridge.should_route_local(prompt):
+        if not force_claude and ollama_bridge.should_route_local(prompt):
             log.info(
                 "routing to local Ollama (%s) chars=%d",
                 ollama_bridge.OLLAMA_MODEL,
