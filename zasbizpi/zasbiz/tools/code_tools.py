@@ -35,6 +35,14 @@ SENSITIVE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 )
 
 
+_SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)", re.IGNORECASE)
+
+
+def _scrubbed_env() -> dict:
+    """Environment for snippets without API keys / tokens / passwords."""
+    return {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k)}
+
+
 def _scan_for_sensitive(code: str) -> list[str]:
     return [pat.pattern for pat in SENSITIVE_PATTERNS if pat.search(code)]
 
@@ -48,12 +56,16 @@ def _run_snippet(
     label: str,
 ) -> dict:
     sensitive = _scan_for_sensitive(code)
-    if sensitive:
+    # The pattern scan is only a hint for the operator: it is trivially bypassed
+    # (getattr, importlib, pathlib, string building ...), so it must not be what
+    # decides whether code runs unreviewed. Snippets need operator confirmation
+    # unless the operator explicitly opted in with ZASBIZ_TRUST_SNIPPETS=1.
+    if os.environ.get("ZASBIZ_TRUST_SNIPPETS") != "1":
         preview = code if len(code) <= 600 else code[:600] + "\n... [truncated]"
-        if not confirm(
-            f"{label} snippet touches sensitive APIs ({', '.join(sensitive[:3])}). "
-            f"Run anyway?\n--- snippet ---\n{preview}\n---"
-        ):
+        hint = (
+            f" Sensitive APIs: {', '.join(sensitive[:3])}." if sensitive else ""
+        )
+        if not confirm(f"Run this {label} snippet?{hint}\n--- snippet ---\n{preview}\n---"):
             return {"error": "operator declined", "sensitive_patterns": sensitive}
 
     cwd = str(CONFIG.workspace_root.resolve())
@@ -70,7 +82,7 @@ def _run_snippet(
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**_scrubbed_env(), "PYTHONIOENCODING": "utf-8"},
         )
         return {
             "interpreter": interpreter,

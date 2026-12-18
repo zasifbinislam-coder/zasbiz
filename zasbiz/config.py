@@ -32,7 +32,7 @@ class Config:
             cmd.strip().lower()
             for cmd in os.environ.get(
                 "ZASBIZ_ALLOWED_SHELL",
-                "git,python,pip,node,npm,dir,echo,where,whoami,hostname,ipconfig",
+                "git,dir,echo,where,whoami,hostname,ipconfig",
             ).split(",")
             if cmd.strip()
         )

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -163,6 +164,30 @@ def run_shell(command: str, cwd: str = "", timeout_seconds: int = 60) -> dict:
         return {"error": f"timeout after {timeout_seconds}s", "command": command}
 
 
+_EXEC_EXTS = {
+    ".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".msi",
+    ".lnk", ".scr", ".hta", ".reg", ".jar", ".py", ".sh", ".msc", ".cpl", ".url", ".appref-ms",
+}
+_KNOWN_APPS = {"notepad", "calc", "calculator", "mspaint", "chrome", "msedge", "firefox", "explorer", "code"}
+
+
+def _open_target_risk(target: str) -> str:
+    """'ok' | 'confirm' | 'deny' for something we are about to hand to the OS opener."""
+    t = target.strip()
+    if not t or "\n" in t or "\r" in t or "\x00" in t:
+        return "deny"
+    low = t.lower()
+    m = re.match(r"^([a-z][a-z0-9+.\-]*):", low)
+    if m and len(m.group(1)) > 1:  # a URI scheme (not a drive letter like C:)
+        return "ok" if m.group(1) in {"http", "https", "mailto"} else "deny"
+    if low in _KNOWN_APPS:
+        return "ok"
+    ext = os.path.splitext(low)[1]
+    if ext in _EXEC_EXTS or not ext:
+        return "confirm"
+    return "ok"
+
+
 @tool(
     name="open_application",
     description=(
@@ -180,10 +205,16 @@ def run_shell(command: str, cwd: str = "", timeout_seconds: int = 60) -> dict:
     },
 )
 def open_application(target: str) -> dict:
-    # Refuse anything that smells like a shell injection / destructive op
+    # os.startfile()/open/xdg-open will EXECUTE .exe/.bat/.ps1/.lnk targets, so
+    # only plain web URLs, documents and a few well-known apps open silently.
     decision = BROKER.evaluate_shell(target)
     if decision.risk == Risk.DENY:
         return {"error": f"refused: {decision.reason}"}
+    verdict = _open_target_risk(target)
+    if verdict == "deny":
+        return {"error": f"refused: unsupported or unsafe target {target!r}"}
+    if verdict == "confirm" and not confirm(f"Open/launch {target!r}?"):
+        return {"error": "operator declined"}
 
     system = platform.system()
     try:

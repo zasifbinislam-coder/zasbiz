@@ -50,8 +50,30 @@ HARD_DENY_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\bcipher\s+/w\b",
         r"\bdiskpart\b",
         r"\bvssadmin\s+delete\b",
+        r"\bRemove-Item\b.*-Recurse",
+        r"\bbcdedit\b",
+        r"\bcurl\b[^|]*\|\s*(sh|bash|powershell|pwsh|iex)\b",
+        r"\b(iwr|Invoke-WebRequest|Invoke-Expression|iex)\b",
     )
 )
+
+# Interpreters / launchers / downloaders: running any of these is arbitrary code
+# execution, so they are NEVER silent even if someone puts them in ZASBIZ_ALLOWED_SHELL.
+ALWAYS_CONFIRM_HEADS: frozenset[str] = frozenset({
+    "python", "python3", "py", "pip", "pip3", "node", "npm", "npx", "pnpm", "yarn",
+    "powershell", "pwsh", "cmd", "bash", "sh", "wsl", "curl", "wget", "certutil",
+    "bitsadmin", "mshta", "rundll32", "regsvr32", "wscript", "cscript", "reg",
+    "schtasks", "sc", "taskkill", "start", "msiexec", "ssh", "scp", "ftp", "telnet",
+})
+
+# Characters that chain/redirect/substitute in cmd.exe and POSIX shells. A command
+# containing any of them is not "just the allow-listed program".
+SHELL_META = re.compile(r"[&|;<>`\n\r^]|\$\(|%[^%\s]+%|\$\{")
+
+# git subcommands that only read state. Others (push, commit, config, clone, ...)
+# change things or can run hooks/helpers, so they need confirmation.
+GIT_READONLY = frozenset({"status", "log", "diff", "show", "branch", "rev-parse", "describe", "ls-files", "blame"})
+GIT_DANGEROUS_ARGS = re.compile(r"(^|\s)(-c\b|--exec-path|--upload-pack|--receive-pack|--config|--output|-o\b|--ext-diff|--textconv)", re.IGNORECASE)
 
 
 @dataclass
@@ -85,14 +107,31 @@ class PermissionBroker:
         if not tokens:
             return Decision(Risk.DENY, "no tokens")
 
-        head = Path(tokens[0]).name.lower()
-        head = head.removesuffix(".exe").removesuffix(".cmd").removesuffix(".bat")
+        head = Path(tokens[0].strip('"\'')).name.lower()
+        for suffix in (".exe", ".cmd", ".bat", ".com", ".ps1"):
+            head = head.removesuffix(suffix)
+
+        if head in ALWAYS_CONFIRM_HEADS:
+            return Decision(Risk.CONFIRM, f"'{head}' can execute arbitrary code")
 
         if head not in self.allowed_shell:
             return Decision(
                 Risk.CONFIRM,
                 f"'{head}' is not on the allow-list ({sorted(self.allowed_shell)})",
             )
+
+        if SHELL_META.search(stripped):
+            return Decision(
+                Risk.CONFIRM,
+                f"'{head}' is allow-listed but the command chains/redirects/substitutes "
+                "(& | ; < > ` $( %VAR%) and could run something else",
+            )
+
+        if head == "git":
+            sub = next((t for t in tokens[1:] if not t.startswith("-")), "")
+            rest = " ".join(tokens[1:])
+            if sub not in GIT_READONLY or GIT_DANGEROUS_ARGS.search(rest):
+                return Decision(Risk.CONFIRM, f"git '{sub or rest}' is not a read-only git command")
 
         return Decision(Risk.SAFE, f"'{head}' is allow-listed")
 
@@ -104,9 +143,20 @@ class PermissionBroker:
             return Decision(Risk.DENY, f"invalid path: {e}")
 
         # Refuse to touch the .env or anything that smells like a secret store.
-        sensitive = {".env", "id_rsa", "id_ed25519", ".aws", ".ssh"}
-        if any(part in sensitive for part in target.parts):
-            return Decision(Risk.DENY, f"path looks sensitive: {target}")
+        sensitive_names = {
+            "id_rsa", "id_ed25519", "id_ecdsa", ".aws", ".ssh", ".gnupg", ".netrc",
+            ".npmrc", ".pypirc", ".git-credentials", ".docker", ".kube", ".claude",
+            "credentials", "credentials.json", "secrets.json", "token.json",
+        }
+        for part in target.parts:
+            low = part.lower()
+            if (
+                low in sensitive_names
+                or low == ".env"
+                or low.startswith(".env.") and low != ".env.example"
+                or low.endswith((".pem", ".key", ".pfx", ".p12", ".kdbx"))
+            ):
+                return Decision(Risk.DENY, f"path looks sensitive: {target}")
 
         if not write:
             return Decision(Risk.SAFE, f"read access to {target}")
