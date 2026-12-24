@@ -53,6 +53,16 @@ def _resolve_claude() -> str:
     )
 
 
+# Voice and chat have nobody to approve a tool call, so Claude Code gets no
+# built-in tools (no shell, no file writes): only the zasbiz MCP tools, which go
+# through the permission broker. dontAsk declines anything not listed here.
+_PERMISSION_ARGS = (
+    "--tools", "",
+    "--allowedTools", "mcp__zasbiz",
+    "--permission-mode", "dontAsk",
+)
+
+
 def _model_args() -> list[str]:
     """Return ['--model', '<id>'] if ZASBIZ_CLAUDE_MODEL is set, else []."""
     model = os.environ.get("ZASBIZ_CLAUDE_MODEL", "").strip()
@@ -64,13 +74,7 @@ def _model_args() -> list[str]:
 def ask_claude(prompt: str, *, continue_last: bool = False, timeout_s: int = 120) -> str:
     """Send a prompt to Claude Code in print mode. Returns the final text reply."""
     claude = _resolve_claude()
-    # bypassPermissions: voice mode has no interactive UI to confirm tool calls,
-    # so Claude Code would otherwise decline every MCP/built-in tool call.
-    # Safety floor stays in place: zasbiz MCP tools still apply hard-deny
-    # patterns + workspace jail + allow-list internally.
-    # Prompt goes via stdin (not argv) — avoids Windows ~32K argv limit and the
-    # "long prompt" warning Claude Code emits when the argv prompt is large.
-    args = [claude, "-p", "--permission-mode", "bypassPermissions", *_model_args()]
+    args = [claude, "-p", *_PERMISSION_ARGS, *_model_args()]
     if continue_last:
         args.insert(1, "--continue")
 
@@ -251,7 +255,7 @@ def ask_claude_stream(
     claude = _resolve_claude()
     args = [
         claude, "-p",
-        "--permission-mode", "bypassPermissions",
+        *_PERMISSION_ARGS,
         "--output-format", "stream-json",
         "--include-partial-messages",
         "--verbose",

@@ -59,8 +59,13 @@ def _delegate(
         "-p",
         "--append-system-prompt",
         persona_prompt,
+        # Only web search plus the zasbiz MCP tools, which go through the permission broker.
+        "--tools",
+        "WebSearch",
+        "--allowedTools",
+        "mcp__zasbiz,WebSearch",
         "--permission-mode",
-        "bypassPermissions",
+        "dontAsk",
         user_question,
     ]
     log.info("delegating to %s | chars=%d", label, len(user_question))
@@ -96,8 +101,8 @@ def _delegate(
 # ---------- Researcher ----------
 RESEARCHER = (
     "You are operating as the Researcher sub-agent for Sir's assistant Zasbiz. "
-    "Your job: gather facts and report findings. Use WebSearch / WebFetch / "
-    "Grep / Read freely. ALWAYS cite specific sources (URLs, file paths, line "
+    "Your job: gather facts and report findings. Use WebSearch and the zasbiz "
+    "file-search tools freely. ALWAYS cite specific sources (URLs, file paths, line "
     "numbers) inline next to claims. Distinguish what you verified from what "
     "you inferred. End with a 1-2 sentence executive summary, then the "
     "supporting evidence. No personality — be professional, terse, factual."
@@ -110,7 +115,7 @@ RESEARCHER = (
         "Hand off a research question to a fresh Claude session pinned to a "
         "Researcher persona. Use for: 'find out X', 'how does the YYY library "
         "work', 'what changed in our codebase last week', 'compare alternatives "
-        "to ZZZ'. The sub-agent has full Read/Grep/WebSearch/WebFetch access and "
+        "to ZZZ'. The sub-agent has WebSearch and "
         "all zasbiz MCP tools. Returns its final report. Costs nothing extra "
         "(Max plan) but each call takes 30-180s — don't over-use."
     ),
@@ -136,7 +141,7 @@ def delegate_to_researcher(question: str, timeout_seconds: int = 240) -> dict:
 AUDITOR = (
     "You are operating as the Auditor sub-agent for Sir's assistant Zasbiz. "
     "Your job: review code or configuration for correctness, security, and "
-    "quality. Use Read / Grep / Glob aggressively to ground every claim in "
+    "quality. Use the zasbiz file-read and search tools aggressively to ground every claim in "
     "actual file contents. Report findings as: SEVERITY (critical | high | "
     "medium | low) | LOCATION (file:line) | ISSUE (one sentence) | EVIDENCE "
     "(quoted snippet) | FIX (concrete change). Be skeptical. Don't invent "
